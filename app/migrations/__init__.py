@@ -297,9 +297,14 @@ def _database_bytes(path: Path) -> int:
 
 
 def _make_room(path: Path, needed: int) -> int:
-    """Free space for the copy by removing older copies (oldest first) only as far as needed: a full disk must not stop the NVR starting. Returns the free space."""
+    """Free space for the copy by removing older copies (oldest first) only as far as needed: a full disk must not stop the NVR starting. Returns the free space.
+
+    Nothing is removed when removing every older copy still would not make enough room (#634): the upgrade is refused either way, and the
+    copies are what a recovery needs on a disk that has filled."""
     free = shutil.disk_usage(path.parent).free
     older = _copies_of(path)
+    if free < needed and free + sum(item.stat().st_size for item in older) < needed:
+        return free
     while free < needed and older:
         stale = older.pop(0)
         size = stale.stat().st_size

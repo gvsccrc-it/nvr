@@ -297,20 +297,34 @@ class MigrationTests(unittest.TestCase):
     def test_a_full_disk_removes_older_copies_to_make_room_and_the_upgrade_goes_ahead(self):
         pending = self._database_with_a_pending_migration()
         old = self.path.with_name(self.path.name + ".pre-migration-v1-to-v2-20200101T000000000000Z")
-        old.write_bytes(b"x" * 1000)
+        with old.open("wb") as handle:
+            handle.truncate(4 << 30)  # A sparse 4 GB copy: its size counts, it takes no real space
         os.utime(old, (1, 1))
-        free = {"value": 0}
-        real = migrations.shutil.disk_usage
+        total = 40 << 30  # The reserve is 2 GB: removing the old copy turns 1 GB free into 5 GB
 
         def usage(target):
-            result = real(target)
-            return types.SimpleNamespace(total=result.total, used=result.used, free=free["value"] if old.exists() else result.free)
+            return types.SimpleNamespace(total=total, used=total - (1 << 30), free=(1 << 30) if old.exists() else (5 << 30))
 
         with pending, mock.patch.object(migrations.shutil, "disk_usage", usage):
             initialize()
         self.assertFalse(old.exists())
         self.assertEqual(len(self._copies()), 1)
         self.assertEqual(self._versions()[-1], migrations.latest_version() + 1)
+
+    def test_older_copies_are_kept_when_removing_them_all_would_not_make_room(self):
+        """On a disk that has filled, the old copies are what a recovery needs: none is removed for an upgrade that is refused anyway (#634)."""
+        pending = self._database_with_a_pending_migration()
+        before = self._versions()
+        old = self.path.with_name(self.path.name + ".pre-migration-v1-to-v2-20200101T000000000000Z")
+        with old.open("wb") as handle:
+            handle.truncate(1 << 30)
+        os.utime(old, (1, 1))
+        total = 40 << 30
+        usage = lambda target: types.SimpleNamespace(total=total, used=total, free=0)  # noqa: E731
+        with pending, mock.patch.object(migrations.shutil, "disk_usage", usage), self.assertRaisesRegex(migrations.MigrationError, "not enough free disk space"):
+            initialize()
+        self.assertTrue(old.exists())
+        self.assertEqual(self._versions(), before)
 
     def test_no_room_even_after_removing_copies_stops_with_a_clear_message_and_changes_nothing(self):
         pending = self._database_with_a_pending_migration()
