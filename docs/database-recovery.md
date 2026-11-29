@@ -95,6 +95,10 @@ Run these from the folder with the compose file. If Docker says permission denie
 
 If every copy is damaged, run the salvage (5a) without `--fill-from`: it keeps every row that still reads and counts the ones that are lost. Keep all the files and ask for help before deleting anything.
 
+**Files left from a recovery take room.** The renamed files (`*.damaged`, `*.salvaged`, `*.before-restore-*`) are each as large as the database, and the NVR never removes them. Settings › General › System status lists them with their sizes. Once the NVR has run well for a few days, and you have a copy elsewhere, delete them yourself. See [data-disk.md](data-disk.md).
+
+**"disk I/O error" may mean a full disk, not damage.** When the disk holding the database is full, SQLite reports `disk I/O error` or `database or disk is full`. The NVR then logs `THE DATA DISK IS FULL` and the health check says "Data disk full". Free space first, restart, and only then check the file for damage.
+
 ## Keep the credential key with the data
 
 Camera addresses and passwords, webhook addresses and signing secrets are stored encrypted with a key kept outside the database, in the secrets volume (`NVR_CREDENTIAL_KEY_PATH`, by default `/secrets/credentials.key`). A restored or moved data folder is only readable together with that key: copy and restore the two as a pair.

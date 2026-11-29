@@ -94,6 +94,15 @@ def _check_backup() -> list[dict[str, Any]]:
     return [_result("backup", "backup", "Configuration backup", True, f"The latest configuration backup is {state['age_hours']:.1f} hours old")]
 
 
+def _check_data_disk() -> list[dict[str, Any]]:
+    """The disk holding the database is under the limit (#634): it fails at ``data_disk.FAIL_PERCENT``; at the warning level it passes and says so."""
+    from . import data_disk
+
+    state = data_disk.usage()
+    passed = None if state["state"] == "unknown" else state["state"] != "critical"
+    return [_result("data_disk", "data_disk", "Data disk", passed, state["message"], used_percent=state["used_percent"])]
+
+
 def _check_database(full: bool) -> dict[str, Any]:
     """Is the database file damaged? The nightly run reads every page (minutes on a large file); a run by hand only probes it (milliseconds)."""
     from . import db_health
@@ -180,7 +189,7 @@ def run(kind: str = "manual") -> dict[str, Any]:
     with connect() as db:
         run_id = db.execute("INSERT INTO self_test_runs(kind,started_at) VALUES(?,?)", (kind, started.isoformat())).lastrowid
     try:
-        results = [database] + _check_cameras(started) + _check_footage_chains() + _check_volumes() + _check_backup()
+        results = [database] + _check_cameras(started) + _check_footage_chains() + _check_volumes() + _check_data_disk() + _check_backup()
     except BaseException:
         with connect() as db:  # A run that never finished must not count as tonight's, or it would not be retried.
             db.execute("DELETE FROM self_test_runs WHERE id=?", (run_id,))
@@ -253,8 +262,13 @@ class SelfTestManager:
 
     @staticmethod
     def process_once() -> None:
+        from . import data_disk
         from .coverage import publish_weekly_report
 
+        try:
+            data_disk.watch()  # First, and without the database: it must still speak when the disk is full (#634)
+        except Exception:  # noqa: BLE001 - never stops the self-test
+            logger.exception("Could not check how full the data disk is")
         if not patrol():
             return  # The file is damaged: the full check would only take minutes to say the same
         if due():

@@ -273,7 +273,19 @@ def _applied_versions(db: sqlite3.Connection) -> set[int]:
     return {row[0] for row in db.execute("SELECT version FROM schema_migrations")}
 
 
-SPACE_MARGIN = 64 << 20  # Left free after the copy, for the migration itself
+SPACE_MARGIN = 64 << 20  # Left free after the copy, for the migration itself, at the least
+
+
+def _margin(path: Path) -> int:
+    """What must stay free after the copy: the data disk's reserve (5% of it, at least 256 MB, ``app.data_disk.reserve``), so that an upgrade
+    never fills the disk the database is on (#634: a full disk made every write fail with "disk I/O error")."""
+    from app import data_disk
+
+    try:
+        total = int(shutil.disk_usage(path.parent).total)
+    except OSError:
+        return SPACE_MARGIN
+    return max(SPACE_MARGIN, data_disk.reserve(total))
 
 
 def _copies_of(path: Path) -> list[Path]:
@@ -395,12 +407,13 @@ def _prune_copies(path: Path) -> None:
 
 
 def _pre_migration_copy(db: sqlite3.Connection, path: Path, from_version: int, to_version: int) -> Path | None:
-    needed = _database_bytes(path) + SPACE_MARGIN
+    margin = _margin(path)
+    needed = _database_bytes(path) + margin
     free = _make_room(path, needed)
     if free < needed:
         raise MigrationError(
             f"There is not enough free disk space to upgrade the database safely: {free // (1 << 20)} MB free where {path.parent} is, {needed // (1 << 20)} MB needed "
-            "(a copy of the database is kept before every upgrade). Free some space on that disk (for example delete the oldest recordings or other large files, "
+            f"(a copy of the database is kept before every upgrade, and {margin // (1 << 20)} MB must stay free after it so the disk never fills). Free some space on that disk (for example delete the oldest recordings or other large files, "
             "or remove files named *.pre-migration-* in that folder) and start again. Nothing was changed."
         )
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")

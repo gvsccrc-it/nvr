@@ -234,6 +234,7 @@ class DamageLogFilter(logging.Filter):
         self.announced = False
         self.suppressed = 0
         self.reminded = 0.0
+        self._full = _FullDiskLines()
 
     def filter(self, record: logging.LogRecord) -> bool:
         decided = getattr(record, "_damage_decision", None)
@@ -241,7 +242,11 @@ class DamageLogFilter(logging.Filter):
             return decided
         error = _damage_in(record)
         if error is None:
-            return True
+            full = _full_disk_in(record)
+            if full is None:
+                return True
+            record._damage_decision = self._full.decide(record, full)
+            return record._damage_decision
         record._damage_decision = self._decide(record, error)
         return record._damage_decision
 
@@ -251,10 +256,55 @@ class DamageLogFilter(logging.Filter):
         if self.announced and now - self.reminded < SUMMARY_SECONDS:
             self.suppressed += 1
             return False
+        advice = ADVICE + (" The data disk is also full: free space on it first." if _data_disk_full() else "")
         if self.announced:
-            record.msg, record.args = "The database file is still damaged (%d more errors not logged). %s", (self.suppressed, ADVICE)
+            record.msg, record.args = "The database file is still damaged (%d more errors not logged). %s", (self.suppressed, advice)
         else:
-            record.msg, record.args = "THE DATABASE FILE IS DAMAGED (%s, in %s). %s", (error, record.name, ADVICE)
+            record.msg, record.args = "THE DATABASE FILE IS DAMAGED (%s, in %s). %s", (error, record.name, advice)
+        record.exc_info, record.exc_text, record.stack_info, record.levelno, record.levelname = None, None, None, logging.ERROR, "ERROR"
+        self.announced, self.suppressed, self.reminded = True, 0, now
+        return True
+
+
+def _data_disk_full() -> bool:
+    from . import data_disk
+
+    return data_disk.full()
+
+
+def _full_disk_in(record: logging.LogRecord) -> BaseException | None:
+    """A SQLite error that is what a full disk looks like ("disk I/O error", "database or disk is full"), when the data disk is in fact full."""
+    from . import data_disk
+
+    error = record.exc_info[1] if record.exc_info else None
+    while error is not None:
+        if isinstance(error, sqlite3.OperationalError) and data_disk.means_full(error):
+            return error
+        error = error.__cause__ or error.__context__
+    return None
+
+
+class _FullDiskLines:
+    """While the data disk is full every loop fails on every pass (#634: 7,856 tracebacks a day from the rules worker alone). Like damage, it
+    is said once in plain words and then once every ``SUMMARY_SECONDS``. Nothing is recorded as damage: the file is fine once there is room."""
+
+    def __init__(self) -> None:
+        self.announced = False
+        self.suppressed = 0
+        self.reminded = 0.0
+
+    def decide(self, record: logging.LogRecord, error: BaseException) -> bool:
+        from . import data_disk
+
+        now = time.monotonic()
+        if self.announced and now - self.reminded < SUMMARY_SECONDS:
+            self.suppressed += 1
+            return False
+        message = data_disk.usage()["message"]
+        if self.announced:
+            record.msg, record.args = "The data disk is still full (%d more errors not logged). %s", (self.suppressed, message)
+        else:
+            record.msg, record.args = "THE DATA DISK IS FULL (%s, in %s). %s", (error, record.name, message)
         record.exc_info, record.exc_text, record.stack_info, record.levelno, record.levelname = None, None, None, logging.ERROR, "ERROR"
         self.announced, self.suppressed, self.reminded = True, 0, now
         return True

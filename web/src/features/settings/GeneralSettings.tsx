@@ -33,6 +33,7 @@ interface SystemStatus {
   configured_cameras: number;
   self_test: { passed: boolean; finished_at: string; results: { passed: boolean | null }[] } | null;
   database_size?: { bytes: number; log_bytes: number; tables: { name: string; bytes: number }[] | null; measured_at: string | null; other_bytes: number; free_bytes: number };
+  data_disk?: DataDisk;
   acceleration: {
     setting: string;
     selected: string | null;
@@ -42,6 +43,60 @@ interface SystemStatus {
     backends: { name: string; label: string; encoder: boolean; device: boolean | null; usable: boolean; detail: string }[];
   };
   live: { viewers: number; audio_listeners: number; conversions: number; converted_viewers: number };
+}
+
+interface DataDisk {
+  path: string;
+  total_bytes: number | null;
+  free_bytes: number | null;
+  used_percent: number | null;
+  state: "ok" | "warning" | "critical" | "unknown";
+  warn_percent: number;
+  fail_percent: number;
+  message: string;
+  owned: {
+    categories: { key: string; label: string; bytes: number; entries: number }[];
+    total_bytes: number;
+    recovery_leftovers: { name: string; bytes: number }[];
+    recovery_leftover_count: number;
+    elsewhere: { key: string; path: string; bytes: number }[];
+    partial: boolean;
+    measured_at: string;
+  };
+}
+
+const DISK_TONE: Record<DataDisk["state"], "warn" | "bad" | undefined> = { ok: undefined, warning: "warn", critical: "bad", unknown: "warn" };
+
+/** How full the disk holding the database is, and what on it is the NVR's own, largest first (#634). */
+function DataDiskStatus({ disk }: { disk: DataDisk }) {
+  const tone = DISK_TONE[disk.state];
+  return (
+    <div data-testid="data-disk">
+      {tone ? <p className="notice" data-tone={tone} role="status">{disk.message}</p> : <p>{disk.message}</p>}
+      {disk.owned.categories.length ? (
+        <>
+          <p>The NVR&apos;s own files there, {megabytes(disk.owned.total_bytes)}{disk.owned.partial ? " at least" : ""} in all, largest first:</p>
+          <ul className="plain-list" aria-label="The NVR's files on the data disk">
+            {disk.owned.categories.map(category => <li key={category.key}>{category.label}: {megabytes(category.bytes)}</li>)}
+          </ul>
+        </>
+      ) : null}
+      {disk.owned.recovery_leftover_count ? (
+        <>
+          <p>Files left from a recovery ({disk.owned.recovery_leftover_count}). The NVR never removes these; delete them once you are sure the NVR runs well:</p>
+          <ul className="plain-list" aria-label="Files left from a recovery">
+            {disk.owned.recovery_leftovers.map(file => <li key={file.name}>{file.name}: {megabytes(file.bytes)}</li>)}
+          </ul>
+        </>
+      ) : null}
+      {disk.owned.elsewhere.map(item => (
+        <p key={item.key} className="muted">
+          {item.key === "backups" ? "Configuration backups" : "Temporary work"} in {item.path}: {megabytes(item.bytes)}, on another file system (Docker may still keep it on the same host disk).
+        </p>
+      ))}
+      <p className="muted">Container logs are kept by Docker on the host, not by the NVR: at most 100 MB with the supplied compose file.</p>
+    </div>
+  );
 }
 
 const ACCELERATION_NAME: Record<string, string> = { nvenc: "NVIDIA NVENC/NVDEC", qsv: "Intel Quick Sync", vaapi: "VAAPI" };
@@ -127,6 +182,7 @@ export function GeneralSettings() {
                 {system.data.acceleration.backends.map(backend => <li key={backend.name}>{backend.label}: {backend.usable ? "working" : "not available"} · {backend.detail}</li>)}
               </ul>
             ) : null}
+            {system.data.data_disk ? <DataDiskStatus disk={system.data.data_disk} /> : null}
             {system.data.database_size ? (
               <div data-testid="database-size">
                 <p>

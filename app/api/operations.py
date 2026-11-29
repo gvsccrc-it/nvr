@@ -11,7 +11,7 @@ from app.version import APP_VERSION
 from app.workers import liveness, supervised
 from app.principal import Administrator
 from app.store import connect, database_path
-from app import acceleration, db_size, diagnostics, self_test
+from app import acceleration, data_disk, db_size, diagnostics, self_test
 
 router = APIRouter()
 
@@ -57,6 +57,7 @@ def system_status(request: Request, user: Administrator) -> dict[str, object]:
         "configured_cameras": camera_count,
         "storage": storage,
         "database_size": db_size.report(),
+        "data_disk": data_disk.report(),
         "self_test": self_test.latest(),
         "acceleration": acceleration.current(),
         "live": _live(request),

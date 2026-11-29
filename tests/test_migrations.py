@@ -321,6 +321,24 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(self._versions(), before)
         self.assertEqual(self._copies(), [])
 
+    def test_a_copy_that_would_leave_less_than_the_disks_reserve_is_refused_and_changes_nothing(self):
+        """The copy must leave 5% of the disk free (at least 256 MB), not just 64 MB: an upgrade must not fill the database's disk (#634)."""
+        pending = self._database_with_a_pending_migration()
+        before = self._versions()
+        size = migrations._database_bytes(self.path)
+        total = 100 << 30  # A 100 GB disk: 5 GB must stay free after the copy
+        short = lambda target: types.SimpleNamespace(total=total, used=total - size - (4 << 30), free=size + (4 << 30))  # noqa: E731
+        with pending, mock.patch.object(migrations.shutil, "disk_usage", short), \
+                self.assertRaisesRegex(migrations.MigrationError, r"5120 MB must stay free after it so the disk never fills"):
+            initialize()
+        self.assertEqual(self._versions(), before)
+        self.assertEqual(self._copies(), [])
+        room = lambda target: types.SimpleNamespace(total=total, used=total - size - (6 << 30), free=size + (6 << 30))  # noqa: E731
+        with pending, mock.patch.object(migrations.shutil, "disk_usage", room):
+            initialize()
+        self.assertEqual(len(self._copies()), 1)
+        self.assertEqual(self._versions()[-1], migrations.latest_version() + 1)
+
     def test_a_copy_that_fails_part_way_leaves_nothing_behind(self):
         initialize()
 
