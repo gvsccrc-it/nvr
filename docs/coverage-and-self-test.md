@@ -47,6 +47,7 @@ At 03:41 site time, after the nightly backup, the self-test checks:
 - that the database file is not damaged: the nightly run reads every page of it (a few minutes on a large database); a run started by hand only opens it and reads the start of every table. A damaged file raises the incident "Self-test failed: The database file is damaged" and ends the run there, because the other checks read the same file; the next run that finds it healthy recovers the incident. See [recovering from a damaged database](database-recovery.md);
 - that each camera's signed footage chain, from its last signature to its head, still extends that signature intact (a break is also recorded within a minute by the background worker, which then resumes signing: see [signed footage](signed-footage.md));
 - that every recording volume is writable;
+- that the disk holding the database is under 90% full. It passes with a warning from 85%. See [data-disk.md](data-disk.md);
 - that the latest configuration backup is fresh (under 26 hours old). When backups are not configured, this check is reported and skipped.
 
 Each failed check raises its own incident (`self_test`), which is sent to `system.failure` webhooks. The incident recovers when a later run passes. Choose **Run self-test now** to confirm a fix. The latest result appears in **Settings › General** under System status, and in `GET /api/system/status` as `self_test`.

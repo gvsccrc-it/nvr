@@ -373,10 +373,22 @@ def _check_space(database: Path, target_dir: Path) -> None:
     same_disk = os.stat(staging).st_dev == os.stat(destination_folder).st_dev
     needs = [(staging, snapshot + archive + SPACE_MARGIN)] if same_disk else [(staging, snapshot + SPACE_MARGIN), (destination_folder, archive + SPACE_MARGIN)]
     for folder, needed in needs:
-        free = shutil.disk_usage(folder).free
-        if free < needed:
-            raise BackupError(f"Not enough free space for a backup: it needs about {_megabytes(needed)} free in {folder}, and there is {_megabytes(free)}. "
-                              "Free some space on that disk, or send backups to another disk (NVR_BACKUP_PATH). Nothing was written.")
+        disk = shutil.disk_usage(folder)
+        needed += _reserve(disk.total)
+        if disk.free < needed:
+            message = (f"Not enough free space for a backup: it needs about {_megabytes(needed)} free in {folder}, and there is {_megabytes(disk.free)} "
+                       f"(the backup itself, and {_megabytes(_reserve(disk.total) + SPACE_MARGIN)} left free after it so the disk never fills). "
+                       "Free some space on that disk, or send backups to another disk (NVR_BACKUP_PATH). Nothing was written.")
+            logger.error("%s", message)
+            raise BackupError(message)
+
+
+def _reserve(total: int) -> int:
+    """Beyond ``SPACE_MARGIN``: the rest of the disk's reserve (5% of it, at least 256 MB, ``app.data_disk.reserve``), so that a backup never
+    takes the disk the database is on past the point where SQLite fails every write (#634)."""
+    from . import data_disk
+
+    return max(0, data_disk.reserve(int(total)) - SPACE_MARGIN)
 
 
 def _megabytes(value: int) -> str:

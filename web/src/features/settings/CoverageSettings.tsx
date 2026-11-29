@@ -8,7 +8,7 @@ import { REASON_LABEL } from "@/features/playback/gapReasons";
 import { formatRelative } from "@/lib/time";
 import { formatSiteDateTime } from "@/lib/zonedTime";
 
-interface CheckResult { check: string; kind: "camera" | "volume" | "backup"; name: string; passed: boolean | null; detail: string }
+interface CheckResult { check: string; kind: "camera" | "volume" | "data_disk" | "backup"; name: string; passed: boolean | null; detail: string }
 interface SelfTest { latest: { kind: string; finished_at: string; passed: boolean; results: CheckResult[] } | null; schedule: { local_time: string } }
 interface Gap { starts_at: string; ends_at: string; reason: string; reason_code: GapReason; seconds: number }
 interface CameraCoverage {

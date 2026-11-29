@@ -424,6 +424,24 @@ class BackupTests(BackupCase):
         self.assertEqual(self._files(), [])
         self.assertEqual(self._leftovers(), [])
 
+    def test_a_backup_that_would_leave_less_than_the_disks_reserve_is_refused_and_logged(self):
+        """Room for the backup itself is not enough: 5% of the disk (at least 256 MB) must stay free after it, so it never fills the disk (#634)."""
+        good = backup.create_backup("manual")["file_name"]
+        total = 100 << 30
+        real = shutil.disk_usage
+        # 4 GB free: plenty for this small backup, but less than the 5 GB a 100 GB disk keeps free.
+        with patch.object(backup.shutil, "disk_usage", lambda folder: real(folder)._replace(total=total, free=4 << 30)), \
+                self.assertLogs(backup.logger, level="ERROR") as logged, self.assertRaises(backup.BackupError) as caught:
+            backup.create_backup("manual")
+        self.assertIn("Not enough free space for a backup", str(caught.exception))
+        self.assertIn("5.0 GB left free after it so the disk never fills", str(caught.exception))
+        self.assertIn("Not enough free space for a backup", logged.output[0])
+        self.assertEqual([path.name for path in self._files()], [good])
+        self.assertEqual(self._leftovers(), [])
+        with patch.object(backup.shutil, "disk_usage", lambda folder: real(folder)._replace(total=total, free=6 << 30)):
+            backup.create_backup("manual")
+        self.assertEqual(len(self._files()), 2)
+
     def test_a_disk_that_fills_while_writing_leaves_nothing_behind(self):
         good = backup.create_backup("manual")["file_name"]
         import errno
