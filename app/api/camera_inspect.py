@@ -10,7 +10,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
 from app import camera_destination, camera_inspect
-from app.api.cameras import public_permission
+from app.camera_inventory import public_permission
 from app.audit import record
 from app.onvif_client import normalise_host
 from app.principal import Administrator

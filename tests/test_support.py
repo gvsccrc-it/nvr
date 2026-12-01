@@ -32,7 +32,7 @@ TEST_CAMERA_IP_E = "198.51.100.21"
 @contextmanager
 def patch_camera_probe(**kwargs):
     """Replace the stream probe everywhere cameras are tested before saving."""
-    with patch("app.api.cameras.probe_stream", **kwargs) as probe, patch("app.api.onboarding.probe_stream", new=probe):
+    with patch("app.camera_inventory.probe_stream", **kwargs) as probe, patch("app.api.onboarding.probe_stream", new=probe):
         yield probe
 
 

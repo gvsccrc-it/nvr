@@ -5,7 +5,6 @@ import asyncio
 import csv
 import io
 import os
-import secrets
 import sqlite3
 import uuid
 import json
@@ -20,9 +19,10 @@ from app.principal import Administrator
 from app.store import connect, read_one
 from app.recording import probe_stream, safe_stream_url
 from app.discovery import discover_onvif, discover_onvif_ip_range
-from app import camera_destination, diagnostics
+from app import camera_destination, camera_inventory, diagnostics
 from app.request_validation import normalize_group_name
-from app.api.cameras import CameraCreateRequest, CameraProbeRequest, MotionZoneRequest, camera_view, insert_camera, record_discovery_failure, record_discovery_probe, create_camera
+from app.api.cameras import create_camera
+from app.camera_inventory import CameraCreateRequest, CameraProbeRequest, MotionZoneRequest, camera_view, insert_camera, record_discovery_probe
 
 router = APIRouter()
 CANDIDATE_KEEP_DAYS = 30  # A discovered device that was never added and has not answered a scan for this long is forgotten
@@ -281,45 +281,8 @@ def _candidate_view(row: sqlite3.Row) -> dict[str, object]:
     }
 
 
-def _claim_discovery_add(candidate_id: str) -> tuple[sqlite3.Row, str]:
-    token = secrets.token_urlsafe(24)
-    now = datetime.now(timezone.utc)
-    claimed_until = (now + timedelta(minutes=5)).isoformat()
-    with connect() as db:
-        db.execute("BEGIN IMMEDIATE")
-        candidate = db.execute("SELECT * FROM discovery_candidates WHERE id=?", (candidate_id,)).fetchone()
-        if candidate is None:
-            db.rollback()
-            raise HTTPException(status_code=404, detail="Discovery candidate not found")
-        if candidate["linked_camera_id"]:
-            db.rollback()
-            raise HTTPException(status_code=409, detail="This discovered device is already linked to a camera")
-        if candidate["add_claim_token"] and candidate["add_claimed_until"]:
-            try:
-                another_add_is_active = datetime.fromisoformat(
-                    candidate["add_claimed_until"].replace("Z", "+00:00")
-                ) > now
-            except ValueError:
-                another_add_is_active = False
-            if another_add_is_active:
-                db.rollback()
-                raise HTTPException(status_code=409, detail="This discovered device is already being added")
-        db.execute(
-            "UPDATE discovery_candidates SET add_claim_token=?,add_claimed_until=? WHERE id=? AND linked_camera_id IS NULL",
-            (token, claimed_until, candidate_id),
-        )
-        db.commit()
-        claimed = db.execute("SELECT * FROM discovery_candidates WHERE id=?", (candidate_id,)).fetchone()
-    return claimed, token
 
 
-def _release_discovery_add(candidate_id: str, token: str) -> None:
-    with connect() as db:
-        db.execute(
-            "UPDATE discovery_candidates SET add_claim_token=NULL,add_claimed_until=NULL "
-            "WHERE id=? AND add_claim_token=? AND linked_camera_id IS NULL",
-            (candidate_id, token),
-        )
 
 
 def _store_scan(devices: list) -> list:
@@ -457,7 +420,7 @@ async def add_discovered_camera(
     request: Request,
     user: Administrator,
 ) -> dict[str, object]:
-    candidate, claim_token = await asyncio.to_thread(_claim_discovery_add, candidate_id)
+    candidate, claim_token = await asyncio.to_thread(camera_inventory.claim_discovery_add, candidate_id)
     request.state.discovery_add_claim = {
         "candidate_id": candidate_id,
         "device_uuid": candidate["device_uuid"],
@@ -489,19 +452,14 @@ async def add_discovered_camera(
             user,
         )
     except HTTPException as exc:
-        await asyncio.to_thread(_give_up_discovery_add, candidate_id, claim_token, candidate["device_uuid"] if exc.status_code == 422 else None)
+        await asyncio.to_thread(camera_inventory.give_up_discovery_add, candidate_id, claim_token, candidate["device_uuid"] if exc.status_code == 422 else None)
         raise
     except Exception:
-        await asyncio.to_thread(_release_discovery_add, candidate_id, claim_token)
+        await asyncio.to_thread(camera_inventory.release_discovery_add, candidate_id, claim_token)
         raise
     return camera
 
 
-def _give_up_discovery_add(candidate_id: str, claim_token: str, failed_device: str | None) -> None:
-    if failed_device:
-        with connect() as db:
-            record_discovery_failure(db, failed_device)
-    _release_discovery_add(candidate_id, claim_token)
 
 
 @router.post("/api/cameras/bulk-update")

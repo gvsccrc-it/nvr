@@ -260,7 +260,7 @@ class SaveAnywayTests(GrantCase):
                 "recording_enabled": True, "recording_mode": "continuous", **extra}
 
     def test_a_camera_whose_video_will_not_open_is_refused_unless_saving_anyway(self):
-        with mock.patch("app.api.cameras.probe_stream", new=AsyncMock(return_value={"reachable": False, "reason": "Camera stream could not be opened"})):
+        with mock.patch("app.camera_inventory.probe_stream", new=AsyncMock(return_value={"reachable": False, "reason": "Camera stream could not be opened"})):
             refused = self.admin.post("/api/cameras", json=self.body())
             saved = self.admin.post("/api/cameras", json=self.body(save_anyway=True))
         self.assertEqual((refused.status_code, refused.json()["detail"]), (422, "Camera stream could not be opened"))
@@ -275,7 +275,7 @@ class SaveAnywayTests(GrantCase):
             self.assertNotIn(secret, self.admin.get(f"/api/cameras/{camera['id']}/capabilities").text)
 
     def test_a_camera_that_opens_starts_with_video_ok_and_recording_as_asked(self):
-        with mock.patch("app.api.cameras.probe_stream", new=AsyncMock(return_value={"reachable": True, "video": {"codec": "h264", "width": 1920, "height": 1080}, "audio": True})):
+        with mock.patch("app.camera_inventory.probe_stream", new=AsyncMock(return_value={"reachable": True, "video": {"codec": "h264", "width": 1920, "height": 1080}, "audio": True})):
             saved = self.admin.post("/api/cameras", json=self.body())
         self.assertEqual(saved.status_code, 201, saved.text)
         self.assertTrue(saved.json()["recording_enabled"])
@@ -283,7 +283,7 @@ class SaveAnywayTests(GrantCase):
         self.assertEqual((shown["video"]["state"], shown["audio"]["state"]), ("ok", "available"))
 
     def test_a_recheck_can_be_asked_for_by_an_administrator_only_and_updates_the_state(self):
-        with mock.patch("app.api.cameras.probe_stream", new=AsyncMock(return_value={"reachable": False, "reason": "No answer"})):
+        with mock.patch("app.camera_inventory.probe_stream", new=AsyncMock(return_value={"reachable": False, "reason": "No answer"})):
             camera_id = self.admin.post("/api/cameras", json=self.body(save_anyway=True)).json()["id"]
         self.assertEqual(self.full.post(f"/api/cameras/{camera_id}/capabilities/recheck").status_code, 403)
         self.assertEqual(self.limited.get(f"/api/cameras/{camera_id}/capabilities").status_code, 404)  # A camera the operator may not see is not shown
@@ -323,7 +323,7 @@ class SaveAnywayTests(GrantCase):
 
     def test_a_camera_can_be_added_by_host_name(self):
         url = self.camera.url.replace("127.0.0.1", "localhost")
-        with mock.patch("app.api.cameras.probe_stream", new=AsyncMock(return_value={"reachable": True, "video": {"codec": "h264", "width": 1920, "height": 1080}})):
+        with mock.patch("app.camera_inventory.probe_stream", new=AsyncMock(return_value={"reachable": True, "video": {"codec": "h264", "width": 1920, "height": 1080}})):
             profiles = self.admin.post("/api/cameras/onvif-profiles", json={"camera_ip": "Localhost", "camera_username": USER, "camera_password": PASSWORD, "device_service_url": url})
             saved = self.admin.post("/api/cameras", json=self.body(camera_ip=" LocalHost ", device_service_url=url))
             wrong_host = self.admin.post("/api/cameras", json=self.body(name="Elsewhere", camera_ip="other.example.test", device_service_url=url))
@@ -334,13 +334,13 @@ class SaveAnywayTests(GrantCase):
         self.assertIn("must match the camera address", wrong_host.json()["detail"])
 
     def test_an_unreachable_stream_with_a_live_substream_asked_for_saves_without_the_substream_or_its_token(self):
-        with mock.patch("app.api.cameras.probe_stream", new=AsyncMock(return_value={"reachable": False, "reason": "No answer"})):
+        with mock.patch("app.camera_inventory.probe_stream", new=AsyncMock(return_value={"reachable": False, "reason": "No answer"})):
             saved = self.admin.post("/api/cameras", json=self.body(save_anyway=True, onvif_profile_token="profile2", live_substream_profile_token="profile3"))
         self.assertEqual(saved.status_code, 201, saved.text)
         self.assertIsNone(saved.json()["live_substream_profile_token"])
 
     def test_audio_is_not_called_unsupported_when_the_video_never_opened(self):
-        with mock.patch("app.api.cameras.probe_stream", new=AsyncMock(return_value={"reachable": False, "reason": "No answer"})):
+        with mock.patch("app.camera_inventory.probe_stream", new=AsyncMock(return_value={"reachable": False, "reason": "No answer"})):
             saved = self.admin.post("/api/cameras", json={"name": "Direct", "stream_url": "rtsp://192.0.2.50/stream", "save_anyway": True})
         self.assertEqual(saved.status_code, 201, saved.text)
         shown = self.admin.get(f"/api/cameras/{saved.json()['id']}/capabilities").json()["capabilities"]

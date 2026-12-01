@@ -48,7 +48,7 @@ class OnvifLoginHostTests(unittest.TestCase):
 
     def source(self, camera_id: str, body: dict, resolved: str | None = None):
         stream = f"rtsp://viewer:{TEST_CAMERA_PASSWORD}@{body.get('camera_ip', '192.0.2.10')}:554/main"
-        with patch("app.api.cameras.resolve_camera_stream", new=AsyncMock(return_value=CameraStreamSource(stream, resolved))), \
+        with patch("app.camera_inventory.resolve_camera_stream", new=AsyncMock(return_value=CameraStreamSource(stream, resolved))), \
                 patch_camera_probe(new=AsyncMock(return_value=PROBE)), patch.object(self.client.app.state.recorders, "sync_camera", new=AsyncMock()):
             return self.client.put(f"/api/cameras/{camera_id}/source", json=body)
 
