@@ -104,14 +104,17 @@ class OnePlaceTests(unittest.TestCase):
         return {path.relative_to(self.APP).as_posix(): path.read_text(encoding="utf-8") for path in self.APP.rglob("*.py")}
 
     def test_the_protocol_list_is_written_only_in_camera_stream(self):
-        written = sorted(name for name, source in self.sources().items() if "-protocol_whitelist" in source or "rtsp,rtsps,tcp,udp" in source)
-        # recording.py still builds its own inputs with the shared list (the owner's decision of 1 December 2026: it moves, if at all, last).
-        self.assertEqual(written, ["camera_stream.py", "recording.py"])
-        self.assertNotIn("rtsp,rtsps,tcp,udp", self.sources()["recording.py"])  # It names the list; it does not write it out
+        """Every FFmpeg input that reads a camera is built by ``input_args``. The stream probe (ffprobe, whose command has another shape)
+        names the list and does not write it out."""
+        whitelists = sorted(name for name, source in self.sources().items() if "-protocol_whitelist" in source)
+        self.assertEqual(whitelists, ["camera_stream.py", "recording.py"])
+        self.assertEqual(self.sources()["recording.py"].count("-protocol_whitelist"), 1)  # The probe alone
+        self.assertEqual(sorted(name for name, source in self.sources().items() if "rtsp,rtsps,tcp,udp" in source), ["camera_stream.py"])
 
-    def test_only_recording_uses_the_pieces_by_their_old_private_names(self):
+    def test_no_module_uses_the_pieces_by_their_old_private_names(self):
+        """Recording was the last (the owner's decision of 1 December 2026: the small step)."""
         users = sorted(name for name, source in self.sources().items() if "_manifest_bytes" in source or "_PROTOCOLS" in source.replace("STREAM_PROTOCOLS", "").replace("REPLAY_PROTOCOLS", ""))
-        self.assertEqual(users, ["recording.py"])
+        self.assertEqual(users, [])
 
     def test_web_addresses_are_allowed_only_for_a_cameras_replay(self):
         self.assertEqual(sorted(set(camera_stream.REPLAY_PROTOCOLS.split(",")) - set(camera_stream.PROTOCOLS.split(","))), ["file", "http", "https"])

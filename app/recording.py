@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
-from .camera_stream import PROTOCOLS as _PROTOCOLS, manifest_bytes as _manifest_bytes, safe_stream_url  # Written once, in camera_stream (#650)
+from .camera_stream import safe_stream_url  # Others import it from here still
 from .credentials import decrypt
 from .processes import end_process
 from .store import connect
@@ -28,7 +28,7 @@ from .motion import MotionClipAssembler
 from .onvif_events import CameraMotionEvent, subscribe_and_pull
 from .server_motion import FRAME_HEIGHT, FRAME_WIDTH, FrameMotionDetector
 from .scheduling import effective_policy
-from . import camera_destination, camera_health, coverage, housekeeping, metrics, tamper, viewing_audit
+from . import camera_destination, camera_health, camera_stream, coverage, housekeeping, metrics, tamper, viewing_audit
 from .health import recording_health
 from .incidents import sync_incident
 
@@ -127,8 +127,8 @@ def _motion_buffer_args(executable: str, spool: Path, row: sqlite3.Row) -> list[
     list_size = min(1024, max(40, int((row["motion_pre_roll_seconds"] + row["motion_post_roll_seconds"] + 60) / 2)))
     return [
         executable, "-hide_banner", "-nostats", "-loglevel", "warning", "-progress", "pipe:1",
-        "-f", "concat", "-safe", "0", "-protocol_whitelist", _PROTOCOLS,
-        "-i", "pipe:0", "-map", "0:v:0", *audio_recording_args(bool(row["audio_enabled"])), "-c:v", "copy",
+        *camera_stream.input_args(),  # The camera: its login on standard input, camera protocols only (#650)
+        "-map", "0:v:0", *audio_recording_args(bool(row["audio_enabled"])), "-c:v", "copy",
         "-f", "hls", "-hls_time", "2", "-hls_list_size", str(list_size),
         "-hls_flags", "delete_segments+append_list+omit_endlist+program_date_time",
         "-hls_segment_filename", str(spool / "segment-%06d.ts"), str(spool / "live.m3u8"),
@@ -149,8 +149,8 @@ def _continuous_args(executable: str, audio: bool, output_dir: Path, list_path: 
     """FFmpeg's command line for continuous recording: copy the video (and audio when on) into timestamped MP4 segments, listed in a CSV."""
     return [
         executable, "-hide_banner", "-nostats", "-loglevel", "error", "-progress", "pipe:1",
-        "-f", "concat", "-safe", "0", "-protocol_whitelist", _PROTOCOLS,
-        "-i", "pipe:0",
+        *camera_stream.input_args(),  # The camera: its login on standard input, camera protocols only (#650)
+       
         "-map", "0:v:0", *audio_recording_args(audio), "-c:v", "copy", "-f", "segment",
         "-segment_time", str(segment_duration), "-reset_timestamps", "1",
         "-segment_format", "mp4", "-segment_format_options", "movflags=+faststart",
@@ -186,14 +186,14 @@ async def probe_stream(raw: str, timeout_seconds: float = 8.0, *, allow_public: 
     if not executable:
         return {"reachable": False, "reason": "Media probe is unavailable"}
     args = [
-        executable, "-v", "error", "-f", "concat", "-safe", "0", "-protocol_whitelist", _PROTOCOLS,
+        executable, "-v", "error", "-f", "concat", "-safe", "0", "-protocol_whitelist", camera_stream.PROTOCOLS,
         "-show_entries", "stream=codec_type,codec_name,width,height", "-of", "json", "pipe:0",
     ]
     try:
         proc = await asyncio.create_subprocess_exec(
             *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=child_environment()
         )
-        stdout, _ = await asyncio.wait_for(proc.communicate(_manifest_bytes(source)), timeout=timeout_seconds)
+        stdout, _ = await asyncio.wait_for(proc.communicate(camera_stream.manifest_bytes(source)), timeout=timeout_seconds)
     except (asyncio.TimeoutError, OSError):
         if "proc" in locals() and proc.returncode is None:
             proc.kill()
@@ -862,7 +862,7 @@ class RecordingManager:
             stderr_task = asyncio.create_task(log_stream_warnings(proc.stderr, camera_id), name=f"ffmpeg-log-{camera_id}")
             if proc.stdin is None:
                 raise OSError("Unable to pass stream source to FFmpeg")
-            proc.stdin.write(_manifest_bytes(source))
+            proc.stdin.write(camera_stream.manifest_bytes(source))
             await proc.stdin.drain()
             proc.stdin.close()
 
@@ -973,8 +973,8 @@ class RecordingManager:
         detector = FrameMotionDetector(zones, sensitivity)
         args = [
             executable, "-hide_banner", "-nostats", "-loglevel", "error",
-            "-f", "concat", "-safe", "0", "-protocol_whitelist", _PROTOCOLS,
-            "-i", "pipe:0", "-map", "0:v:0", "-vf", f"fps=2,scale={FRAME_WIDTH}:{FRAME_HEIGHT}:flags=area,format=gray",
+            *camera_stream.input_args(),  # The camera: its login on standard input, camera protocols only (#650)
+            "-map", "0:v:0", "-vf", f"fps=2,scale={FRAME_WIDTH}:{FRAME_HEIGHT}:flags=area,format=gray",
             "-an", "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1",
         ]
         process: asyncio.subprocess.Process | None = None
@@ -984,7 +984,7 @@ class RecordingManager:
             )
             if process.stdin is None or process.stdout is None:
                 raise OSError("Unable to start server motion detector")
-            process.stdin.write(_manifest_bytes(source))
+            process.stdin.write(camera_stream.manifest_bytes(source))
             await process.stdin.drain()
             process.stdin.close()
             await _write_camera("UPDATE cameras SET server_motion_status='detecting',recording_status='buffering',last_error='ONVIF events are degraded; server motion fallback is active' WHERE id=?", (camera_id,))
@@ -1179,7 +1179,7 @@ class RecordingManager:
                 progress_task = asyncio.create_task(camera_health.watch_progress(process.stdout, camera_id), name=f"progress-{camera_id}")
                 if process.stdin is None:
                     raise OSError("Unable to pass stream source to FFmpeg")
-                process.stdin.write(_manifest_bytes(source))
+                process.stdin.write(camera_stream.manifest_bytes(source))
                 await process.stdin.drain()
                 process.stdin.close()
                 began = time.monotonic()
