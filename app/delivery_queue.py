@@ -5,7 +5,7 @@ same steps. A fix made in one copy was not made in the others (#379, #527, #353 
 only what it sends and how one attempt is made, and describes its table with a ``Queue``.
 
 The tables stay as they are, with their own column and status names (the owner's decision of 1 December 2026: no migration), so a
-``Queue`` names them. Channels move here one at a time (the email outbox, digests, rule actions), and a ``Queue`` grows a field when a
+``Queue`` names them. Channels move here one at a time (the email outbox, digests, rule actions, webhooks), and a ``Queue`` grows a field when a
 channel that needs it moves.
 
 What every caller relies on:
@@ -44,11 +44,13 @@ class Queue:
     extra_columns: str = ""
     joins: str = ""
     one_at_a_time_for: str | None = None  # The column that names a row's destination; a row with none there waits behind nothing
+    order: str = "d.next_attempt_at,d.created_at"  # Which due row goes first
+    recovery_is_a_change: bool = False  # Whether recovering a row after a restart also moves its ``updated_at``
 
 
 def claim(queue: Queue, now: datetime) -> dict[str, Any] | None:
     """The next due row, marked as being sent, with ``attempt_count`` already counting this attempt; None when nothing is due.
-    Due rows go in the order they became due, then the order they were made."""
+    Due rows go in the queue's ``order``: unless it says otherwise, the order they became due, then the order they were made."""
     stamp = queue.stamp(now)
     columns = "d.*" + (f",{queue.extra_columns}" if queue.extra_columns else "")
     with connect() as db:
@@ -59,7 +61,7 @@ def claim(queue: Queue, now: datetime) -> dict[str, Any] | None:
             free = (f"AND NOT EXISTS (SELECT 1 FROM {queue.table} busy WHERE busy.{queue.one_at_a_time_for}=d.{queue.one_at_a_time_for} AND busy.status='{queue.sending}') "
                     if queue.one_at_a_time_for else "")
             row = db.execute(f"SELECT {columns} FROM {queue.table} d {queue.joins} WHERE d.status='queued' AND d.next_attempt_at<=? {free}"
-                             "ORDER BY d.next_attempt_at,d.created_at LIMIT 1", (stamp,)).fetchone()
+                             f"ORDER BY {queue.order} LIMIT 1", (stamp,)).fetchone()
             if row is None:  # Another claimer took it between the read and the lock
                 db.execute("COMMIT")
                 return None
@@ -93,8 +95,10 @@ def failed(queue: Queue, row_id: str, attempt: int, error: str, now: datetime, *
 
 def recover(queue: Queue, now: datetime) -> None:
     """At start: rows a stopped process left marked as being sent are due again at once. Their attempts stay counted."""
+    stamp = queue.stamp(now)
+    touched, values = (",updated_at=?", (stamp,)) if queue.recovery_is_a_change else ("", ())
     with connect() as db:
-        db.execute(f"UPDATE {queue.table} SET status='queued',next_attempt_at=?,{queue.error}='process_restarted' WHERE status=?", (queue.stamp(now), queue.sending))
+        db.execute(f"UPDATE {queue.table} SET status='queued',next_attempt_at=?{touched},{queue.error}='process_restarted' WHERE status=?", (stamp, *values, queue.sending))
 
 
 def prune(queue: Queue, now: datetime) -> int:
