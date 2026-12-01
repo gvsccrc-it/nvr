@@ -788,7 +788,7 @@ class ProductionPathTests(TamperCase):
 
     def setUp(self):
         super().setUp()
-        patches = [mock.patch("app.recording.safe_stream_url", lambda url: url), mock.patch.object(tamper, "STREAM_PROTOCOLS", "concat,pipe,file")]
+        patches = [mock.patch("app.camera_stream.safe_stream_url", lambda url: url), mock.patch.object(tamper, "STREAM_PROTOCOLS", "concat,pipe,file")]
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
@@ -837,7 +837,7 @@ class ProductionPathTests(TamperCase):
         self.assertIsNone(asyncio.run(grab(self.camera)))
         with connect() as db:
             db.execute("UPDATE cameras SET archived_at=NULL WHERE id=?", (self.camera,))
-        with mock.patch("app.recording.safe_stream_url", side_effect=ValueError("not a camera address")):
+        with mock.patch("app.camera_stream.safe_stream_url", side_effect=ValueError("not a camera address")):
             self.assertIsNone(asyncio.run(grab(self.camera)))
         self.assertIsNone(asyncio.run(grab("no-such-camera")))
 

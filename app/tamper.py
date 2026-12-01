@@ -20,19 +20,17 @@ Sensitivity (1 to 100, more is more sensitive) moves all the thresholds together
 """
 from __future__ import annotations
 
-from app.child_env import child_environment
 
 import asyncio
 import json
 import logging
 import math
-import shutil
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
-from . import camera_destination, env_numbers
+from . import camera_stream, env_numbers
 from .incidents import sync_incident
 from .store import connect
 
@@ -343,28 +341,17 @@ async def grab_frame(source: str, protocols: str | None = None) -> bytes | None:
     """One grayscale frame, scaled down, from a stream; None when it could not be had in time.
 
     Only camera protocols are allowed unless the caller widens them (the tests read generated files, as ``file:`` URLs)."""
-    from .recording import _PROTOCOLS, _manifest_bytes
-    executable = shutil.which("ffmpeg")
-    if not executable:
-        return None
-    args = [executable, "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-protocol_whitelist", protocols or _PROTOCOLS, "-i", "pipe:0",
-            "-an", "-frames:v", "1", "-vf", f"scale={FRAME_WIDTH}:{FRAME_HEIGHT}:flags=area,format=gray", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"]
-    process = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=child_environment())
     try:
-        output, _ = await asyncio.wait_for(process.communicate(_manifest_bytes(source)), timeout=GRAB_TIMEOUT_SECONDS)
-    except (asyncio.TimeoutError, OSError):
+        answer = await camera_stream.read_once(["-nostdin", "-hide_banner", "-loglevel", "error"],
+                                               ["-an", "-frames:v", "1", "-vf", f"scale={FRAME_WIDTH}:{FRAME_HEIGHT}:flags=area,format=gray", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"],
+                                               source, timeout=GRAB_TIMEOUT_SECONDS, protocols=protocols)
+    except FileNotFoundError:
         return None
-    finally:
-        if process.returncode is None:
-            process.kill()
-            await process.wait()
-    return output if len(output) == FRAME_BYTES else None
+    return answer[1] if answer is not None and len(answer[1]) == FRAME_BYTES else None
 
 
 async def grab_camera_frame(camera_id: str) -> bytes | None:
     """A frame from the camera's low-resolution stream, or its main one when it has none."""
-    from .credentials import decrypt
-    from .recording import safe_stream_url
     def lookup() -> str | None:
         with connect() as db:
             row = db.execute("SELECT stream_url_ciphertext,live_substream_url_ciphertext,public_address FROM cameras WHERE id=? AND enabled=1 AND archived_at IS NULL",
@@ -372,9 +359,8 @@ async def grab_camera_frame(camera_id: str) -> bytes | None:
         if row is None:
             return None
         try:
-            source = safe_stream_url(decrypt(row["live_substream_url_ciphertext"] or row["stream_url_ciphertext"]))
             # FFmpeg is given the address the camera address rule checked (#474); a refused or unknown one gives no frame
-            return camera_destination.pin_url(source, allow_public=camera_destination.camera_allows_public(row))
+            return camera_stream.source_for(row, prefer_substream=True)
         except (RuntimeError, ValueError, OSError):
             return None
     source = await asyncio.to_thread(lookup)  # Off the loop: a busy database must not stall the recorder.

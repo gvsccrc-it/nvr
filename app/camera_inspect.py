@@ -8,16 +8,14 @@ NVR chose, never by the connection opening. Nothing in the report holds a creden
 """
 from __future__ import annotations
 
-from app.child_env import child_environment
 
 import asyncio
-import shutil
 import weakref
 from typing import Any, Callable
 
 import httpx
 
-from . import camera_destination
+from . import camera_destination, camera_stream
 from .onvif_client import DEFAULT_PORTS, OnvifClient, OnvifError, Services
 from .onvif_events import probe_motion
 from .onvif_profiles import MediaProfile, Selection, choose_profiles
@@ -59,9 +57,8 @@ async def verify_video(source: str, protocols: str | None = None) -> dict[str, A
     """Decode one frame from a stream. ``{"decoded": True}``, or ``{"decoded": False, "reason": ...}`` saying whether it opened at all.
 
     The address (with its login) goes to FFmpeg on standard input, never on a command line."""
-    from .recording import _PROTOCOLS, _manifest_bytes, probe_stream
-    executable = shutil.which("ffmpeg")
-    if not executable:
+    from .recording import probe_stream
+    if not camera_stream.ffmpeg():
         return {"decoded": False, "reason": "Video verification is unavailable: FFmpeg is not installed"}
     try:
         source = await camera_destination.apin_url(source)  # FFmpeg is given the checked address, never a name to look up again (#474)
@@ -72,18 +69,12 @@ async def verify_video(source: str, protocols: str | None = None) -> dict[str, A
     opened = await probe_stream(source) if (protocols or STREAM_PROTOCOLS) is None else {"reachable": True}
     if not opened.get("reachable"):
         return {"decoded": False, "opened": False, "reason": f"The camera's video stream could not be opened: {opened.get('reason', 'no answer')}"}
-    args = [executable, "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-protocol_whitelist", protocols or STREAM_PROTOCOLS or _PROTOCOLS,
-            "-i", "pipe:0", "-an", "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "-"]
-    process = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=child_environment())
-    try:
-        frame, _ = await asyncio.wait_for(process.communicate(_manifest_bytes(source)), timeout=DECODE_TIMEOUT_SECONDS)
-    except (asyncio.TimeoutError, OSError):
+    answer = await camera_stream.read_once(["-nostdin", "-hide_banner", "-loglevel", "error"], ["-an", "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "-"],
+                                           source, timeout=DECODE_TIMEOUT_SECONDS, protocols=protocols or STREAM_PROTOCOLS)
+    if answer is None:
         return {"decoded": False, "opened": True, "reason": "RTSP stream connected but no video frame arrived in time"}
-    finally:
-        if process.returncode is None:
-            process.kill()
-            await process.wait()
-    if process.returncode != 0:
+    code, frame = answer
+    if code != 0:
         return {"decoded": False, "opened": True, "reason": "RTSP stream connected but video decoding failed"}
     if not frame:
         return {"decoded": False, "opened": True, "reason": "RTSP stream connected but it carried no video frames"}

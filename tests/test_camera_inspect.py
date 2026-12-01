@@ -205,12 +205,12 @@ class DecodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["decoded"])
 
     async def test_a_stream_that_never_answers_times_out_with_a_reason(self):
-        with mock.patch.object(camera_inspect, "DECODE_TIMEOUT_SECONDS", 0.3), mock.patch("app.recording._manifest_bytes", return_value=b"ffconcat version 1.0\nfile /dev/zero\n"):
+        with mock.patch.object(camera_inspect, "DECODE_TIMEOUT_SECONDS", 0.3), mock.patch("app.camera_stream.manifest_bytes", return_value=b"ffconcat version 1.0\nfile /dev/zero\n"):
             result = await camera_inspect.verify_video("file:/dev/zero", self.FILES)
         self.assertFalse(result["decoded"])
 
     async def test_without_ffmpeg_verification_says_it_is_unavailable(self):
-        with mock.patch("app.camera_inspect.shutil.which", return_value=None):
+        with mock.patch("app.camera_stream.ffmpeg", return_value=None):
             result = await camera_inspect.verify_video("rtsp://127.0.0.1/x")
         self.assertFalse(result["decoded"])
         self.assertIn("FFmpeg", result["reason"])
