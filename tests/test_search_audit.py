@@ -86,6 +86,26 @@ class SearchAuditTests(GrantCase):
         self.assertEqual(self.limited.get("/api/plates/search", params={"q": "!!", **RANGE}).status_code, 422)
         self.assertEqual(self.rows(), [])
 
+    def test_closing_the_application_waits_for_searches_still_being_written(self):
+        """A search's log row is written after the search has answered. Stopping the application did not wait for it: the row was lost, and
+        a test's database folder could be removed while the row was still to be written, which then failed that test's clean-up."""
+        import threading
+
+        from fastapi.testclient import TestClient
+
+        from app.application import create_app
+
+        release, written = threading.Event(), threading.Event()
+
+        def late() -> None:
+            release.wait(10)
+            written.set()
+
+        with TestClient(create_app(start_workers=False)):
+            search_audit._writer.submit(late)
+            threading.Timer(0.3, release.set).start()
+        self.assertTrue(written.is_set(), "the application stopped before the search was written")
+
     def test_the_search_does_not_wait_for_the_write(self):
         import threading
 
