@@ -184,10 +184,9 @@ def _say_shortfall(volume_id: str, volumes: dict[str, str], now: datetime, short
 def keep_headroom(now: datetime | None = None) -> dict[str, dict[str, int]]:
     """One pass over every available volume: delete the oldest removable footage until each has its headroom free (or nothing removable is left)."""
     from .alarms import resolved_kept_since
-    from .retention import remove_segment
+    from . import footage_removal
     from . import volume_marker
     from .storage import configured_volumes, volume_path
-    from .tiering import discard_objects
 
     now = now or datetime.now(timezone.utc)
     volumes = configured_volumes()
@@ -217,14 +216,11 @@ def keep_headroom(now: datetime | None = None) -> dict[str, dict[str, int]]:
                 if free >= wanted:
                     break
                 try:
-                    with connect() as db:
-                        db.execute("BEGIN IMMEDIATE")
-                        outcome, current = remove_segment(db, candidate["id"], now, kept_since, policy_applies=False)
+                    outcome, current = footage_removal.remove(candidate["id"], footage_removal.HEADROOM, now=now, kept_since=kept_since)
                 except (OSError, sqlite3.Error):
                     continue
                 if outcome != "removed":
                     continue
-                discard_objects([current])
                 removed_segments += 1
                 removed_bytes += int(current["size_bytes"])
                 newest = max(newest or current["ends_at"], current["ends_at"])

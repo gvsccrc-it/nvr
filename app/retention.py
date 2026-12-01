@@ -9,7 +9,8 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .alarms import protects_footage, resolved_kept_since
+from . import footage_removal
+from .alarms import resolved_kept_since
 from .recording import recordings_path
 from .store import connect
 from .audit import record as audit_record
@@ -210,44 +211,6 @@ def coverage_summary(db, camera_id: str, root: Path | None = None, now: datetime
     }
 
 
-def remove_segment(db, segment_id: int, now: datetime, kept_since: str, *, policy_applies: bool) -> tuple[str, "sqlite3.Row | None"]:
-    """Delete one segment's files and row, inside the caller's write transaction, unless something protects it.
-
-    Returns ("removed", row) or the reason it stayed: "gone" (no such row), "held" (a hold), "alarm" (an open or recent alarm's clip), "reserved" (a queued or running export),
-    "young" (still inside its retention policy, only when ``policy_applies``), "leased" (being played) or "unavailable" (its storage cannot be reached now). Retention removes only what is past its policy; keeping a volume's headroom
-    (``policy_applies=False``) removes the oldest footage whatever its policy says, but never what is held, reserved or being played."""
-    current=db.execute("SELECT id,camera_id,relative_path,starts_at,ends_at,size_bytes,tier_id,tier_key,tier_sha256 FROM recording_segments WHERE id=?",(segment_id,)).fetchone()
-    if current is None:
-        return "gone", None
-    active=db.execute("SELECT 1 FROM recording_holds WHERE segment_id=? AND released_at IS NULL AND (expires_at IS NULL OR expires_at>?) LIMIT 1",(segment_id,now.astimezone(timezone.utc).isoformat())).fetchone()
-    if active:
-        return "held", None
-    if protects_footage(db,current["camera_id"],current["starts_at"],current["ends_at"],kept_since):
-        return "alarm", None
-    reserved=db.execute(
-        "SELECT 1 FROM export_sources s JOIN exports e ON e.id=s.export_id "
-        "WHERE s.segment_id=? AND e.status IN ('queued','running') LIMIT 1",
-        (segment_id,),
-    ).fetchone()
-    if reserved:
-        return "reserved", None
-    if policy_applies:
-        days,_=effective_retention(db,current["camera_id"])
-        current_end=datetime.fromisoformat(current["ends_at"].replace("Z","+00:00"))
-        if current_end.tzinfo is None: current_end=current_end.replace(tzinfo=timezone.utc)
-        if current_end>now-timedelta(days=days):
-            return "young", None
-    from .storage import StorageUnavailable, remove_segment_files
-    try:
-        if not remove_segment_files([current]):
-            return "leased", None
-    except StorageUnavailable:
-        return "unavailable", None  # The row stays until its storage is back (#338)
-    db.execute("DELETE FROM recording_segments WHERE id=?", (segment_id,))
-    record_deletion(db,current["camera_id"],int(current["size_bytes"]),current["starts_at"],current["ends_at"],now)
-    return "removed", current
-
-
 MAX_EXPIRED_PER_CAMERA = 20000
 
 
@@ -256,7 +219,7 @@ def _expired_candidates(db, now: datetime) -> list:
 
     The pass used to load every stored segment and take the write lock once for each, expired or not: 30 s and 16,000 write locks to remove
     nothing from 16,000 segments (#337). Each camera's candidates are now found through the (camera, start) index, so a pass over footage that
-    is all inside its policy reads a few index entries per camera and locks nothing. ``remove_segment`` still decides, inside its transaction,
+    is all inside its policy reads a few index entries per camera and locks nothing. ``footage_removal.remove`` still decides, inside its transaction,
     whether each one really goes; footage under a hold is left out here, so a long run of it cannot use up the pass.
 
     The bound is a second later than the policy's, compared as text: stored times may differ in how they write a whole second or UTC, and one
@@ -347,22 +310,18 @@ def cleanup_expired_recordings(now: datetime | None = None) -> dict[str, int]:
         rows = _expired_candidates(db, now)
     for row in rows:
         try:
-            with connect() as db:
-                db.execute("BEGIN IMMEDIATE")
-                outcome, current = remove_segment(db, row["id"], now, kept_since, policy_applies=True)
-                if outcome == "gone" or outcome == "young" or outcome == "held":
-                    continue
-                if outcome == "alarm":
-                    skipped_alarm += 1
-                    continue
-                if outcome == "unavailable":
-                    skipped_unavailable += 1
-                    continue
-                if outcome != "removed":
-                    skipped_leased += 1
-                    continue
-            from .tiering import discard_objects
-            discard_objects([current])  # A copy in an object store goes once the row is gone (outside the write lock)
+            outcome, current = footage_removal.remove(row["id"], footage_removal.RETENTION, now=now, kept_since=kept_since)
+            if outcome == "gone" or outcome == "young" or outcome == "held":
+                continue
+            if outcome == "alarm":
+                skipped_alarm += 1
+                continue
+            if outcome == "unavailable":
+                skipped_unavailable += 1
+                continue
+            if outcome != "removed":
+                skipped_leased += 1
+                continue
             removed_segments += 1
             removed_bytes += int(current["size_bytes"])
         except (OSError,sqlite3.Error,ValueError):  # ValueError: a stored time that cannot be read
