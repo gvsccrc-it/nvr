@@ -42,6 +42,21 @@ LONG_NAME_SUFFIX = " - North loading dock exterior entrance overlooking the deli
 FOOTAGE_CLIP_SECONDS = 60
 
 
+def _remove_recordings(camera_ids: list[str]) -> None:
+    """Remove what earlier journeys left on disk for these cameras, on every volume: the fixture is exactly what this seeding gives.
+
+    The fixture cameras have the same ids in every journey. A journey that turns recording on leaves run folders behind; their rows went
+    with the cameras, the files did not, and the recorder's pass over old run folders (#484) indexed them again for the re-seeded camera
+    of the same id. A camera the fixture gives no footage then had some for a few seconds, which failed the Insights journey once (#674)."""
+    from app.storage import configured_volumes
+
+    recordings = Path(os.environ["NVR_RECORDINGS_PATH"])
+    bases = {recordings} | {recordings / relative for relative in configured_volumes().values() if relative}
+    for camera_id in set(camera_ids):
+        for base in bases:
+            shutil.rmtree(base / camera_id, ignore_errors=True)
+
+
 def _footage_clip(fps: int) -> Path:
     """One generated minute of video at `fps`, reused for every fixture interval at that rate."""
     recordings = Path(os.environ["NVR_RECORDINGS_PATH"])
@@ -249,8 +264,10 @@ def seed_fixtures(count: int, *, bulk_trigger: bool = False, fail_name_save: boo
         db.execute("DELETE FROM live_workspace_states")
         db.execute("DELETE FROM viewer_layouts")
         db.execute("DELETE FROM shared_viewer_layouts")
+        earlier = [row[0] for row in db.execute("SELECT id FROM cameras")]
         db.execute("DELETE FROM cameras")
         db.execute("DELETE FROM camera_groups")
+        _remove_recordings(earlier + [_camera_id(index) for index in range(1, count + 1)])
         db.execute("DELETE FROM recording_policy_overrides")
         db.execute("DELETE FROM retention_policy_overrides")
         db.execute("INSERT INTO camera_groups(id,name) VALUES(?, 'Operations')", (GROUP_ID,))

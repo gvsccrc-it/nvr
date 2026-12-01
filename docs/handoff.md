@@ -180,13 +180,13 @@ Nothing on this page may hold a secret or a real site's address. The owner's pro
 
 ## Open work
 
-As of 1 December 2026 one open ticket has work an agent can do without the owner (#674); every other one is waiting on a live check, data from the site,
+As of 1 December 2026 no open ticket has work an agent can do without the owner: every one is waiting on a live check, data from the site,
 or a decision. Read a ticket's thread before assuming what is left. The next free migration number is **114**.
 
 **The module review (#643, 1 December 2026): done**
 A review of the server's structure filed a parent ticket and eleven sub-issues. All are closed: #644 (housekeeping loops), #645 (a redaction review and its export at file joins), #646 (one module for removing recorded footage), #647 (a disk replacement says what it takes with it), #648 (one delivery queue under the alert channels), #649 (old emails and digests pruned on a timer), #651 (housekeeping out of `RecordingManager`, failures on the status page), #652 (unmasked pictures stay in one module; a guard test for readers of detections), #653 (a camera's footage in a time range, and the evidence package check, in modules of their own), #654 (adding a camera out of the routers). #650 (one way to open a camera's stream: every reader, recording included by the small step the owner chose). The rule the work followed, as in #286: tests that pass on the old code first, then move the code, and no change in what the NVR does; where copies of a rule disagreed, a ticket, not a fix in passing.
 
-Two tickets came out of the day's CI and are not under #643: **#674** (ready for an agent: the Insights browser journey once found a recording for a camera the fixture gives none; a lead about leftover run folders, to reproduce first) and #675 (done: model downloads in the image build and the test fixture are asked for again on any error, the owner's choice of 1 December 2026; where they come from is unchanged).
+Two tickets came out of the day's CI and are not under #643: #674 (done: the Insights browser journey once found a recording for a camera the fixture gives none, because re-seeding the browser fixtures left earlier journeys' run folders on disk and the recorder's pass over old run folders indexed them again for the camera of the same id; `tests/browser/seed_fixtures.py` now removes them, `tests/test_browser_fixture_leftovers.py`) and #675 (done: model downloads in the image build and the test fixture are asked for again on any error, the owner's choice of 1 December 2026; where they come from is unchanged).
 
 **Waiting on the owner**
 - **#455 (most urgent): the Hyper-V host checks.** The disk type and `ParentPath` (`Get-VM <vm> | Get-VMHardDiskDrive | Get-VHD`; fixed-size is
