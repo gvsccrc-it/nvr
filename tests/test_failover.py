@@ -540,6 +540,21 @@ class ConfigurationCopyTests(FailoverCase):
                 self.assertEqual(list(data.glob(".failover-*")), [])
                 self.assertTrue((data / "nvr-other-file").exists())
 
+    def test_a_sync_leaves_the_data_disks_reserve_free_as_a_backup_does(self):
+        """#682: it kept 16 MB free whatever the disk's size, the one writer beside the database that ignored the reserve of #634."""
+        key = Path(os.environ["NVR_CREDENTIAL_KEY_PATH"])
+        with tempfile.TemporaryDirectory() as backups:
+            archive = self.export(backups)
+            with another_installation(key):
+                data = Path(os.environ["NVR_DB_PATH"]).parent
+                gb = 1 << 30
+                disk = lambda free: mock.patch.object(failover.shutil, "disk_usage", return_value=types.SimpleNamespace(total=100 * gb, used=100 * gb - free, free=free))  # noqa: E731
+                with disk(4 * gb), self.assertRaisesRegex(failover.SyncError, r"not enough room.*4096 MB free.*5\d\d\d MB needed.*5120 MB left free"):
+                    failover.apply_configuration(archive)  # 5% of 100 GB is the reserve
+                self.assertEqual(list(data.glob(".failover-*")), [], "refused before anything was written")
+                with disk(6 * gb):
+                    self.assertIn("cameras", failover.apply_configuration(archive))
+
     def test_an_export_for_a_standby_cannot_be_restored_as_a_backup(self):
         with tempfile.TemporaryDirectory() as backups:
             archive = self.export(backups)
