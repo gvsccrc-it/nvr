@@ -7,8 +7,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from app import digests, email_outbox, heartbeat, push, rule_actions, webhooks
+from app import delivery_queue, digests, email_outbox, heartbeat, push, rule_actions, webhooks
 from app.store import connect, initialize
+
+
+def claim_email():
+    """The email outbox's claim: the shared delivery queue's, on the outbox's table (#648)."""
+    return delivery_queue.claim(email_outbox.QUEUE, email_outbox._now())
 
 
 class IdleClaimTests(unittest.TestCase):
@@ -58,7 +63,7 @@ class IdleClaimTests(unittest.TestCase):
             with connect() as db:
                 return push._claim(db)
 
-        for name, claim in (("webhooks", webhooks.claim_due_delivery), ("heartbeat", heartbeat.claim_due_heartbeat), ("email", email_outbox._claim),
+        for name, claim in (("webhooks", webhooks.claim_due_delivery), ("heartbeat", heartbeat.claim_due_heartbeat), ("email", claim_email),
                             ("digests", digests._claim), ("rule actions", rule_actions._claim), ("push", claim_push)):
             with self.subTest(name):
                 result, seen = self.statements(claim)
@@ -68,10 +73,10 @@ class IdleClaimTests(unittest.TestCase):
     def test_queued_work_is_still_claimed(self):
         with connect() as db:
             db.execute("INSERT INTO email_outbox(id,kind,subject,body,recipients_json,next_attempt_at,created_at,updated_at) VALUES('m1','incident','s','b','[]','2000-01-01T00:00:00+00:00','2000-01-01T00:00:00+00:00','2000-01-01T00:00:00+00:00')")
-        claimed, seen = self.statements(email_outbox._claim)
+        claimed, seen = self.statements(claim_email)
         self.assertEqual(claimed["id"], "m1")
         self.assertTrue(any(statement.lstrip().upper().startswith("BEGIN") for statement in seen))
-        self.assertIsNone(email_outbox._claim(), "claimed once")
+        self.assertIsNone(claim_email(), "claimed once")
 
     # More loops and refusals that took the lock with nothing to change (#353).
 
