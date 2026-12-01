@@ -124,30 +124,33 @@ class BackgroundRetentionTests(unittest.TestCase):
     def test_the_servers_own_loop_runs_retention_as_soon_as_it_starts_and_then_every_five_minutes(self):
         import asyncio
 
-        from app import recording
+        from app import housekeeping
 
         calls: list[str] = []
         waits: list[float] = []
+        retention = next(item for item in tests.REAL_RECORDER_PASSES(lambda: calls.append("run folders")) if item.name == "retention")
+        keeper = housekeeping.Housekeeper((retention,))
 
         async def run() -> None:
-            manager = recording.RecordingManager()
-
             async def sleep(seconds: float) -> None:
                 waits.append(seconds)
-                manager.stopping = True  # One pass is enough to see
+                keeper.stopping = True  # One pass is enough to see
 
-            with mock.patch("app.retention.cleanup_expired_recordings", lambda: calls.append("retention")), \
-                    mock.patch.object(recording.RecordingManager, "_prune_viewing_audit", staticmethod(lambda: calls.append("viewing audit"))), \
-                    mock.patch.object(recording.asyncio, "sleep", sleep):
-                await tests.REAL_RETENTION_LOOP(manager)
+            with mock.patch("app.retention.cleanup_expired_recordings", lambda: calls.append("retention") or {}), \
+                    mock.patch.object(housekeeping, "prune_logs", lambda: calls.append("viewing audit")), \
+                    mock.patch.object(housekeeping, "sweep_track_pictures", lambda: calls.append("pictures")), \
+                    mock.patch.object(housekeeping.asyncio, "sleep", sleep):
+                await keeper._run(next(item for item in tests.REAL_RECORDER_PASSES(lambda: calls.append("run folders")) if item.name == "retention"))
 
         asyncio.run(run())
-        self.assertEqual((calls, waits), (["retention", "viewing audit"], [300]))
+        self.assertEqual((calls, waits), (["retention", "viewing audit", "run folders", "pictures"], [300]))  # The disk watch waits for the second pass
 
-    def test_the_recorder_starts_that_loop_and_only_the_tests_replace_it(self):
-        from app import recording
+    def test_the_recorder_starts_that_pass_and_only_the_tests_leave_it_out(self):
+        from app import housekeeping, recording
 
-        self.assertIsNot(recording.RecordingManager._retention_loop, tests.REAL_RETENTION_LOOP)  # Replaced for the suite
-        self.assertEqual(tests.REAL_RETENTION_LOOP.__qualname__, "RecordingManager._retention_loop")
+        self.assertIsNot(housekeeping.recorder_passes, tests.REAL_RECORDER_PASSES)  # Replaced for the suite
+        self.assertEqual(tests.REAL_RECORDER_PASSES.__qualname__, "recorder_passes")
+        real = [item.name for item in tests.REAL_RECORDER_PASSES(lambda: None)]
+        self.assertEqual(sorted(set(real) - {item.name for item in housekeeping.recorder_passes(lambda: None)}), ["retention"])  # And only that one
         source = Path(recording.__file__).read_text(encoding="utf-8")
-        self.assertIn("asyncio.create_task(self._retention_loop()", source)
+        self.assertIn("housekeeping.recorder_passes(self._reconcile_run_folders)", source)
