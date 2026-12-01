@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-from app.child_env import child_environment
 
 import asyncio
 import hashlib
 import json
 import logging
 import os
-import shutil
 import sqlite3
 import threading
 import time
@@ -20,11 +18,9 @@ from typing import Any, Callable, Iterable, NamedTuple
 
 import numpy as np
 
-from . import acceleration, ai_capacity, camera_destination, maintenance, privacy
-from .credentials import decrypt
+from . import acceleration, ai_capacity, camera_stream, maintenance, privacy
 from .processes import end_process
 from .track_privacy import box_touches, box_usable
-from .recording import _manifest_bytes, _PROTOCOLS, safe_stream_url
 from .store import connect
 from .clock import parse as clock_parse, stamp as clock_stamp
 
@@ -481,8 +477,7 @@ def _camera_source(camera_id: str, use_substream: bool) -> str:
     ciphertext = camera["live_substream_url_ciphertext"] if use_substream else None
     if use_substream and not ciphertext:
         raise ValueError("Choose the main stream or configure a validated low-resolution stream first")
-    source = safe_stream_url(decrypt(ciphertext or camera["stream_url_ciphertext"]))
-    return camera_destination.pin_url(source, allow_public=camera_destination.camera_allows_public(camera))
+    return camera_stream.source_for(camera, prefer_substream=use_substream)
 
 
 async def _raw_frames(source: str, fps: float):
@@ -501,17 +496,12 @@ async def _raw_frames(source: str, fps: float):
 
 
 async def _decode_frames(source: str, fps: float, hardware: bool):
-    executable = shutil.which("ffmpeg")
-    if not executable:
+    # The camera is opened by camera_stream (#650): its login on standard input, camera protocols only.
+    proc = await camera_stream.start(["-nostdin", "-hide_banner", "-loglevel", "error", *(acceleration.decode_args() if hardware else [])],
+                                     ["-an", "-vf", f"fps={fps},scale={MODEL_WIDTH}:{MODEL_HEIGHT}:flags=bilinear", "-pix_fmt", "bgr24", "-f", "rawvideo", "pipe:1"], source)
+    if proc is None:
         raise RuntimeError("FFmpeg is unavailable")
-    args = [executable, "-nostdin", "-hide_banner", "-loglevel", "error", *(acceleration.decode_args() if hardware else []), "-f", "concat", "-safe", "0",
-            "-protocol_whitelist", _PROTOCOLS, "-i", "pipe:0", "-an", "-vf", f"fps={fps},scale={MODEL_WIDTH}:{MODEL_HEIGHT}:flags=bilinear",
-            "-pix_fmt", "bgr24", "-f", "rawvideo", "pipe:1"]
-    proc = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=child_environment())
-    assert proc.stdin and proc.stdout
-    proc.stdin.write(_manifest_bytes(source))
-    await proc.stdin.drain()
-    proc.stdin.close()
+    assert proc.stdout
     try:
         while True:
             frame = await proc.stdout.readexactly(MODEL_FRAME_BYTES)
