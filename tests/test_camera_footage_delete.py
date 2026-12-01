@@ -12,7 +12,7 @@ import time
 from datetime import datetime, timezone
 from unittest import mock
 
-from app import retention
+from app import footage_removal, retention
 from app.api import footage
 from app.store import connect
 from tests import test_camera_archive
@@ -79,7 +79,7 @@ class BatchTests(FootageDeleteCase):
     def test_the_write_lock_is_released_between_batches(self):
         self.many_segments(footage.FOOTAGE_DELETE_BATCH * 3 + 10)
         sizes: list[int] = []
-        real = footage.connect
+        real = footage_removal.connect  # The batches are removed in app/footage_removal.py since #646
 
         def watched():
             db = real()
@@ -102,7 +102,7 @@ class BatchTests(FootageDeleteCase):
                     return original(sql, *args)
             return Watching()
 
-        with mock.patch.object(footage, "connect", watched):
+        with mock.patch.object(footage_removal, "connect", watched):
             self.assertEqual(self.delete().status_code, 204)
         self.assertEqual(sizes, [footage.FOOTAGE_DELETE_BATCH] * 3 + [10])  # One short transaction a batch, not one for the camera
         self.assertEqual(self.left(), (0, 0))

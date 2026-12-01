@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from .storage import remove_segment_files, segment_available
+from .storage import segment_available
 from .store import connect
 from .audit import record as audit_record
 
@@ -109,19 +109,15 @@ def extend_segment_hold(camera_id: str, segment_id: int, actor_id: int, expires_
 
 
 def delete_segment(camera_id: str, segment_id: int, actor_id: int) -> None:
-    with connect() as db:
-        db.execute("BEGIN IMMEDIATE")
-        segment=db.execute("SELECT id,relative_path,tier_id,tier_key,tier_sha256 FROM recording_segments WHERE id=? AND camera_id=?",(segment_id,camera_id)).fetchone()
-        if segment is None: raise LookupError("Recorded interval not found")
-        if active_hold(db,segment_id): raise PermissionError("Preserved footage cannot be deleted")
-        # The camera-wide delete and retention both leave footage a queued or running export will read; this one did not (#361).
-        if db.execute("SELECT 1 FROM export_sources s JOIN exports e ON e.id=s.export_id WHERE s.segment_id=? AND e.status IN ('queued','running') LIMIT 1",(segment_id,)).fetchone():
-            raise PermissionError("This footage is in a queued or running export; delete it once the export has finished")
-        if not remove_segment_files([segment]): raise BlockingIOError("Recorded interval is currently being played")
-        db.execute("DELETE FROM recording_segments WHERE id=?",(segment_id,))
-        audit_record(db, actor_id, "delete", "recording_segment", str(segment_id), camera_id=camera_id)
-    from .tiering import discard_objects
-    discard_objects([segment])  # A copy in an object store goes once the row is gone
+    """An administrator deletes one recorded interval. What protects it is decided in ``footage_removal`` (an alarm's clip does not; a hold does)."""
+    from . import footage_removal
+
+    outcome, _ = footage_removal.remove(segment_id, footage_removal.ADMINISTRATOR, camera_id=camera_id, actor_id=actor_id)
+    if outcome == "gone": raise LookupError("Recorded interval not found")
+    if outcome == "held": raise PermissionError("Preserved footage cannot be deleted")
+    if outcome == "reserved": raise PermissionError("This footage is in a queued or running export; delete it once the export has finished")
+    if outcome == "leased": raise BlockingIOError("Recorded interval is currently being played")
+    if outcome == "unavailable": raise OSError("Assigned storage volume is unavailable")
 
 
 def get_segment_hold(camera_id: str, segment_id: int) -> dict[str, object]:

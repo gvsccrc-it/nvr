@@ -191,19 +191,9 @@ def adopt(volume_id: str, path: Path, *, clear_footage: bool) -> int:
         raise OSError("The volume's folder is not there")
     removed = 0
     if clear_footage:
-        where, values = _prefix_filter(volume_id, volumes, available_only=False)
-        while True:
-            with connect() as db:
-                db.execute("BEGIN IMMEDIATE")
-                try:
-                    done = db.execute(f"DELETE FROM recording_segments WHERE id IN (SELECT id FROM recording_segments WHERE {where} LIMIT 500)", values).rowcount
-                except BaseException:
-                    db.execute("ROLLBACK")
-                    raise
-                db.execute("COMMIT")
-            removed += done
-            if done < 500:
-                break
+        from . import footage_removal
+
+        removed = footage_removal.forget_rows(*_prefix_filter(volume_id, volumes, available_only=False))
     _mark(volume_id, path, volumes, replace=True)
     forget()
     return removed

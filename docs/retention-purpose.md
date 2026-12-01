@@ -8,7 +8,7 @@ Each retention policy (the site default of 30 days, a group's, a camera's) can c
 
 ## Record of automatic deletions
 
-Each time the automatic clean-up deletes a recording, it is counted in that camera's record for the day the deletion happened (not the day it was filmed); manual deletions are in the viewing audit instead: how many recordings and bytes, the retention period and the purpose in force. `GET /api/retention-deletions` (administrators; optional `camera_id`, `start`, `end`) returns it, newest day first, and the Privacy page shows it. Footage kept for an alarm, a hold or an export is not deleted and so not counted. The record keeps the camera's name, so it outlives a renamed or removed camera.
+Each time the automatic clean-up deletes a recording, it is counted in that camera's record for the day the deletion happened (not the day it was filmed); an administrator's own deletions are in the audit log instead: how many recordings and bytes, the retention period and the purpose in force. `GET /api/retention-deletions` (administrators; optional `camera_id`, `start`, `end`) returns it, newest day first, and the Privacy page shows it. Footage kept for an alarm, a hold or an export is not deleted and so not counted. The record keeps the camera's name, so it outlives a renamed or removed camera.
 
 ## Generated notices
 
