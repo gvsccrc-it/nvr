@@ -22,7 +22,7 @@ from fastapi.openapi.utils import get_openapi
 from fastapi.routing import APIRoute
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import acceleration, api, credentials, db_health, network, request_guards
+from . import acceleration, api, credentials, db_health, network, request_guards, search_audit
 from .bulk_add import BulkAddRunner
 from .api import web_interface
 from .backup import BackupManager
@@ -163,6 +163,12 @@ def create_app(*, start_workers: bool = True) -> FastAPI:
             _log_ready()
             yield
         finally:
+            # Searches are written to the security log on a thread of their own, after they have answered (#519). One still waiting when
+            # the application stops was lost, and in tests it was written a moment later into a folder already being removed.
+            try:
+                await asyncio.to_thread(search_audit.flush)
+            except Exception:  # noqa: BLE001 - stopping goes on; the writer says what it could not write
+                logging.getLogger("nvr.search_audit").warning("Searches still being written to the security log were not waited for at shutdown")
             await app.state.bulk_add.stop()
             await keeper.stop()
             await app.state.live_hub.close()

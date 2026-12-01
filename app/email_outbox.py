@@ -14,7 +14,7 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
-from . import ms_mail
+from . import delivery_queue, ms_mail
 from .store import connect, has_row
 from app.clock import now as _now
 
@@ -33,6 +33,9 @@ TITLES = {
 
 def _iso(moment: datetime) -> str:
     return moment.isoformat(timespec="seconds")
+
+
+QUEUE = delivery_queue.Queue(table="email_outbox", stamp=_iso, retry_seconds=RETRY_SECONDS, max_attempts=MAX_ATTEMPTS, keep=KEEP)
 
 
 def settings(db: sqlite3.Connection) -> dict[str, Any]:
@@ -123,51 +126,26 @@ def queue_held_summary(now: datetime | None = None) -> bool:
     return True
 
 
-def _claim() -> sqlite3.Row | None:
-    stamp = _iso(_now())
-    with connect() as db:
-        if not has_row(db, "SELECT 1 FROM email_outbox WHERE status='queued' AND next_attempt_at<=? LIMIT 1", (stamp,)):
-            return None
-        db.execute("BEGIN IMMEDIATE")
-        try:
-            row = db.execute("SELECT * FROM email_outbox WHERE status='queued' AND next_attempt_at<=? ORDER BY next_attempt_at,created_at LIMIT 1", (stamp,)).fetchone()
-            if row is None:
-                db.execute("COMMIT")
-                return None
-            db.execute("UPDATE email_outbox SET status='sending',attempt_count=attempt_count+1,updated_at=? WHERE id=?", (stamp, row["id"]))
-        except BaseException:
-            db.execute("ROLLBACK")
-            raise
-        db.execute("COMMIT")
-    return row
-
-
 def recover_inflight() -> None:
-    with connect() as db:
-        db.execute("UPDATE email_outbox SET status='queued',next_attempt_at=?,last_error='process_restarted' WHERE status='sending'", (_iso(_now()),))
+    delivery_queue.recover(QUEUE, _now())
 
 
 def deliver_one() -> bool:
     """Send the next due email. Returns False when there was none."""
     queue_held_summary()
-    row = _claim()
+    row = delivery_queue.claim(QUEUE, _now())
     if row is None:
         return False
-    attempt = int(row["attempt_count"]) + 1
     now = _now()
     try:
         ms_mail.send(json.loads(row["recipients_json"]), row["subject"], row["body"])
     except ms_mail.MailError as exc:
         ms_mail.note_failure(exc)
-        retry = exc.retryable and attempt < MAX_ATTEMPTS
-        with connect() as db:
-            db.execute("UPDATE email_outbox SET status=?,last_error=?,next_attempt_at=?,updated_at=? WHERE id=?",
-                       ("queued" if retry else "failed", f"email_{exc.code}", _iso(now + timedelta(seconds=RETRY_SECONDS[min(attempt - 1, len(RETRY_SECONDS) - 1)])), _iso(now), row["id"]))
+        delivery_queue.failed(QUEUE, row["id"], int(row["attempt_count"]), f"email_{exc.code}", now, retryable=exc.retryable)
         return True
     ms_mail.note_success()
-    with connect() as db:
-        db.execute("UPDATE email_outbox SET status='sent',last_error=NULL,sent_at=?,updated_at=? WHERE id=?", (_iso(now), _iso(now), row["id"]))
-        db.execute("DELETE FROM email_outbox WHERE status IN ('sent','failed') AND updated_at<?", (_iso(now - KEEP),))
+    delivery_queue.succeeded(QUEUE, row["id"], now)
+    delivery_queue.prune(QUEUE, now)  # After a successful send only, as before; on a timer is #649
     return True
 
 
