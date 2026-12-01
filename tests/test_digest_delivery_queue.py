@@ -121,5 +121,35 @@ class DigestDeliveryQueueTests(unittest.TestCase):
         self.assertEqual(self.row("cut off")["attempt_count"], 4)
 
 
+    def test_digests_older_than_ninety_days_go_on_an_hourly_pass_with_no_new_digest_and_take_their_deliveries(self):
+        """They went only when a new digest was stored, so with digests switched off the old ones stayed (#649)."""
+        self.queue("old", status="delivered")
+        self.queue("recent", status="delivered")
+        with connect() as db:
+            db.execute("UPDATE digests SET created_at=? WHERE id='digest old'", (at(NOW - digests.KEEP_DIGESTS - timedelta(seconds=1)),))
+            db.execute("UPDATE digests SET created_at=? WHERE id='digest recent'", (at(NOW - digests.KEEP_DIGESTS + timedelta(days=1)),))
+        with patch.object(digests, "_pruned_at", float("-inf")):
+            self.assertEqual(digests.prune_old(), 1)
+            self.assertEqual(digests.prune_old(), 0)  # Not again within the hour
+        with connect() as db:
+            self.assertEqual([row[0] for row in db.execute("SELECT id FROM digests")], ["digest recent"])
+            self.assertEqual([row[0] for row in db.execute("SELECT id FROM digest_deliveries")], ["recent"])
+
+    def test_an_hourly_pass_with_no_old_digest_takes_no_write_lock(self):
+        import sqlite3
+
+        self.queue("recent", status="delivered")
+        seen: list[str] = []
+        real = sqlite3.connect
+
+        def watching(*args, **kwargs):
+            connection = real(*args, **kwargs)
+            connection.set_trace_callback(seen.append)
+            return connection
+
+        with patch("sqlite3.connect", watching):
+            self.assertEqual(digests.prune_old(force=True), 0)
+        self.assertEqual([statement for statement in seen if statement.lstrip().upper().startswith(("BEGIN", "DELETE", "UPDATE", "INSERT"))], [])
+
 if __name__ == "__main__":
     unittest.main()
