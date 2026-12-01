@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
-from app import retention
+from app import footage_removal, retention
 from app.store import connect
 from tests.test_headroom import NOW, HeadroomCase
 
@@ -13,7 +13,7 @@ from tests.test_headroom import NOW, HeadroomCase
 class RetentionCostTests(HeadroomCase):
     def run_pass(self) -> tuple[dict[str, int], int]:
         """(the pass's result, how many segments it took the write lock for)."""
-        with patch.object(retention, "remove_segment", wraps=retention.remove_segment) as considered:
+        with patch.object(footage_removal, "remove", wraps=footage_removal.remove) as considered:  # Where the lock is taken since #646
             return retention.cleanup_expired_recordings(NOW), considered.call_count
 
     def test_footage_inside_its_policy_is_not_locked_or_loaded(self):
