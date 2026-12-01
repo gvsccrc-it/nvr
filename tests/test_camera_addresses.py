@@ -8,7 +8,7 @@ import unittest
 
 from fastapi.testclient import TestClient
 
-from app.api.cameras import ADDRESS_FIELDS
+from app.camera_inventory import ADDRESS_FIELDS
 from app.store import connect
 from tests.test_access_grants import GrantCase
 
@@ -57,7 +57,7 @@ class CameraAddressTests(GrantCase):
         self.assertIn("192.0.2.21", listed.text)
 
     def test_the_rule_for_each_kind_of_caller(self):
-        from app.api.cameras import sees_camera_addresses
+        from app.camera_inventory import sees_camera_addresses
         from app.principal import Principal
 
         cases = {

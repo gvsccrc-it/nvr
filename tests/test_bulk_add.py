@@ -90,7 +90,7 @@ class JobTests(unittest.TestCase):
 
     def work(self, inspect=None, add=None):
         inspect = inspect or AsyncMock(return_value=report())
-        with patch.object(bulk_add.camera_inspect, "inspect_camera", new=inspect), patch("app.api.cameras.add_camera", new=add or self.fake_add):
+        with patch.object(bulk_add.camera_inspect, "inspect_camera", new=inspect), patch("app.camera_inventory.add_camera", new=add or self.fake_add):
             asyncio.run(self.app.state.bulk_add.run_until_idle())
         return inspect
 
@@ -233,7 +233,7 @@ class JobTests(unittest.TestCase):
         self.assertEqual(cancelled["state"], "cancelled")
         self.assertEqual(cancelled["counts"], {"checking": 2, "skipped": 4})
         self.assertEqual(self.rows("SELECT COUNT(*) FROM camera_add_items WHERE status='skipped' AND password_ciphertext IS NOT NULL")[0][0], 0)
-        with patch.object(bulk_add.camera_inspect, "inspect_camera", new=AsyncMock(return_value=report())), patch("app.api.cameras.add_camera", new=self.fake_add):
+        with patch.object(bulk_add.camera_inspect, "inspect_camera", new=AsyncMock(return_value=report())), patch("app.camera_inventory.add_camera", new=self.fake_add):
             async def finish():
                 await asyncio.gather(*(bulk_add.process(item, None) for item in claimed))
 
@@ -428,7 +428,7 @@ class JobTests(unittest.TestCase):
 
         async def body():
             runner = bulk_add.BulkAddRunner(None)
-            with patch.object(bulk_add.camera_inspect, "inspect_camera", new=AsyncMock(return_value=report())), patch("app.api.cameras.add_camera", new=self.fake_add):
+            with patch.object(bulk_add.camera_inspect, "inspect_camera", new=AsyncMock(return_value=report())), patch("app.camera_inventory.add_camera", new=self.fake_add):
                 await runner.start()
                 runner.wake()
                 for _ in range(100):

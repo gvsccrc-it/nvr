@@ -97,7 +97,7 @@ class DiscoveryCandidateTests(unittest.TestCase):
     def test_failed_add_can_be_retried_and_keeps_safe_recording_defaults(self):
         candidate = self.scan()
         source = CameraStreamSource("rtsp://192.0.2.21:554/main", "http://192.0.2.21/onvif/device_service")
-        with patch("app.api.cameras.resolve_camera_stream", new=AsyncMock(return_value=source)), patch_camera_probe(
+        with patch("app.camera_inventory.resolve_camera_stream", new=AsyncMock(return_value=source)), patch_camera_probe(
             new=AsyncMock(side_effect=[
                 {"reachable": False, "reason": "Fixture stream unavailable"},
                 {"reachable": True, "video": {"codec": "h264", "width": 1280, "height": 720}},
@@ -150,7 +150,7 @@ class DiscoveryCandidateTests(unittest.TestCase):
                     second.post(f"/api/discovery/candidates/{candidate['id']}/add", json=second_payload),
                 )
 
-        with patch("app.api.cameras.resolve_camera_stream", new=AsyncMock(side_effect=slow_resolve)), patch_camera_probe(
+        with patch("app.camera_inventory.resolve_camera_stream", new=AsyncMock(side_effect=slow_resolve)), patch_camera_probe(
             new=AsyncMock(side_effect=slow_probe)
         ):
             responses = asyncio.run(submit_twice())

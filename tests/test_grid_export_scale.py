@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from app import exports
+from app import exports, footage_range
 
 FFMPEG, FFPROBE = shutil.which("ffmpeg"), shutil.which("ffprobe")
 START = datetime(2026, 10, 20, 10, 0, tzinfo=timezone.utc)
@@ -51,7 +51,7 @@ class GridScaleTests(unittest.TestCase):
                 segments.append({"id": number, "relative_path": f"run/{name}", "starts_at": begins.isoformat(),
                                  "ends_at": (begins + timedelta(seconds=float(last) - float(first))).isoformat(), "size_bytes": 1})
             end = START + timedelta(seconds=float(rows[-1][2]))
-            spans = exports._unique_output_spans(START, end, exports._contiguous_segments(segments))
+            spans = footage_range.unique_output_spans(START, end, footage_range.contiguous_segments(segments))
             # Two cameras over the same files, each with a gap, as four tiles: every tile's list is long.
             cameras = [{"camera_id": camera, "name": camera, "spans": [span for index, span in enumerate(spans) if index % 50 != offset], "privacy_zones": []}
                        for offset, camera in enumerate(("a", "b"))]

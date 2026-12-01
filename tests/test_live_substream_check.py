@@ -49,14 +49,14 @@ class LiveSubstreamCheckTests(unittest.TestCase):
                 os.environ[key] = value
 
     def add(self, resolved, probes, **extra):
-        with patch("app.api.cameras.resolve_camera_stream", new=AsyncMock(side_effect=resolved)), patch_camera_probe(new=AsyncMock(side_effect=probes)):
+        with patch("app.camera_inventory.resolve_camera_stream", new=AsyncMock(side_effect=resolved)), patch_camera_probe(new=AsyncMock(side_effect=probes)):
             return self.client.post("/api/cameras", json={"name": "Lobby", "recording_mode": "disabled", **SOURCE, **extra})
 
     def change(self, resolved, probes):
-        with patch("app.api.cameras.resolve_camera_stream", new=AsyncMock(side_effect=[MAIN])), patch_camera_probe(new=AsyncMock(side_effect=[HIGH])):
+        with patch("app.camera_inventory.resolve_camera_stream", new=AsyncMock(side_effect=[MAIN])), patch_camera_probe(new=AsyncMock(side_effect=[HIGH])):
             created = self.client.post("/api/cameras", json={"name": "Lobby", "recording_mode": "disabled", **{**SOURCE, "live_substream_profile_token": None}})
         self.assertEqual(created.status_code, 201, created.text)
-        with patch("app.api.cameras.resolve_camera_stream", new=AsyncMock(side_effect=resolved)), patch_camera_probe(new=AsyncMock(side_effect=probes)):
+        with patch("app.camera_inventory.resolve_camera_stream", new=AsyncMock(side_effect=resolved)), patch_camera_probe(new=AsyncMock(side_effect=probes)):
             return self.client.put(f"/api/cameras/{created.json()['id']}/source", json=SOURCE)
 
     def both(self, resolved, probes):

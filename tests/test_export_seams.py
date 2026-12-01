@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from app import exports
+from app import exports, footage_range
 
 FFMPEG, FFPROBE = shutil.which("ffmpeg"), shutil.which("ffprobe")
 START = datetime(2026, 11, 4, 10, 0, 0, tzinfo=timezone.utc)
@@ -26,7 +26,7 @@ def segment(number: int, folder: str, starts: float, seconds: float) -> dict:
 class ContiguousSegmentsTests(unittest.TestCase):
     def test_a_file_of_one_run_that_starts_up_to_two_seconds_before_the_last_ended_is_placed_end_to_end(self):
         # Each file is named a second before the previous one's end (the name is the whole second it was opened).
-        placed = exports._contiguous_segments([segment(1, "run", 0, 10.13), segment(2, "run", 9, 10.0), segment(3, "run", 19, 10.0)])
+        placed = footage_range.contiguous_segments([segment(1, "run", 0, 10.13), segment(2, "run", 9, 10.0), segment(3, "run", 19, 10.0)])
         self.assertEqual([(item["starts_at"], item["ends_at"]) for item in placed], [
             (segment(1, "run", 0, 10.13)["starts_at"], segment(1, "run", 0, 10.13)["ends_at"]),
             ((START + timedelta(seconds=10.13)).isoformat(), (START + timedelta(seconds=20.13)).isoformat()),
@@ -36,13 +36,13 @@ class ContiguousSegmentsTests(unittest.TestCase):
     def test_a_real_gap_a_real_overlap_or_another_run_keeps_its_own_times(self):
         for second in (segment(2, "run", 10.5, 10.0), segment(2, "run", 15, 10.0), segment(2, "run", 3, 10.0), segment(2, "reconnected", 9, 10.0), segment(2, "run", 9.5, 10.0)):  # The last: not a recorder name (a part of a second)
             with self.subTest(second["relative_path"], starts=second["starts_at"]):
-                placed = exports._contiguous_segments([segment(1, "run", 0, 10.0), second])
+                placed = footage_range.contiguous_segments([segment(1, "run", 0, 10.0), second])
                 self.assertEqual((placed[1]["starts_at"], placed[1]["ends_at"]), (second["starts_at"], second["ends_at"]))
 
     def test_the_input_is_not_changed_and_order_is_by_time(self):
         original = [segment(2, "run", 9, 10.0), segment(1, "run", 0, 10.13)]
         before = [dict(item) for item in original]
-        placed = exports._contiguous_segments(original)
+        placed = footage_range.contiguous_segments(original)
         self.assertEqual(original, before)
         self.assertEqual([item["id"] for item in placed], [1, 2])
 
@@ -66,9 +66,9 @@ class GridSeamTests(unittest.TestCase):
                 segments.append({"id": number, "relative_path": f"run/{name}", "starts_at": (START + timedelta(seconds=max(0.0, int(opened) - (1 if number > 1 else 0)))).isoformat(),
                                  "ends_at": (START + timedelta(seconds=max(0.0, int(opened) - (1 if number > 1 else 0)) + length)).isoformat(), "size_bytes": 1})
                 opened += length
-            segments = exports._contiguous_segments(segments)
+            segments = footage_range.contiguous_segments(segments)
             start, end = START, START + timedelta(seconds=sum(float(last) - float(first) for _, first, last in rows))
-            spans = exports._unique_output_spans(start, end, segments)
+            spans = footage_range.unique_output_spans(start, end, segments)
             cameras = [{"camera_id": "a", "name": "Camera", "spans": spans, "privacy_zones": []}]
             intervals = exports._union_intervals(cameras, start, end)
 

@@ -13,7 +13,7 @@ import warnings
 import zipfile
 from unittest.mock import patch
 
-from app import cases, exports
+from app import cases, evidence_package
 
 MANIFEST = {"algorithm": "sha256", "files": [{"path": "clip.mp4", "size_bytes": 4, "sha256": "0" * 64}]}
 
@@ -34,7 +34,7 @@ def manifest(value) -> tuple[str, bytes]:
 
 def both(data: bytes) -> dict[str, str]:
     """What each verifier says is wrong with this package."""
-    return {"export": exports.verify_evidence_bytes(data)["error"], "case": cases.verify_package_bytes(data, "case-1", "package-1")["error"]}
+    return {"export": evidence_package.verify_evidence_bytes(data)["error"], "case": cases.verify_package_bytes(data, "case-1", "package-1")["error"]}
 
 
 class PackagePrecheckTests(unittest.TestCase):
@@ -50,7 +50,7 @@ class PackagePrecheckTests(unittest.TestCase):
         self.assert_refused(package([manifest(MANIFEST), ("clip.mp4", b"clip"), ("clip.mp4", b"clip")]), "invalid archive paths")
 
     def test_more_content_than_the_limit_is_refused_before_anything_is_read(self):
-        with patch.object(exports, "MAX_VERIFY_PACKAGE_BYTES", 16):
+        with patch.object(evidence_package, "MAX_VERIFY_PACKAGE_BYTES", 16):
             self.assert_refused(package([manifest(MANIFEST), ("clip.mp4", b"x" * 64)]), "uncompressed package exceeds the verification size limit")
 
     def test_the_manifest_missing_or_given_twice_is_refused(self):

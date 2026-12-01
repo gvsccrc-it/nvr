@@ -54,7 +54,7 @@ class TrackPictureTests(SceneTestCase):
         self.assertEqual(row["relative_path"], f"{self.camera_id}/pictures/20261021/{track}.jpg")
         self.assertEqual((bytes(row["jpeg"]), row["size_bytes"], row["camera_id"]), (b"", len(self.jpeg), self.camera_id))
         self.assertEqual((self.root / row["relative_path"]).read_bytes(), self.jpeg)
-        self.assertEqual(track_pictures.read(row), self.jpeg)
+        self.assertEqual(track_pictures._read(row), self.jpeg)
         with connect() as db:
             self.assertIsNone(db.execute("SELECT 1 FROM track_picture_removals").fetchone())  # The note taken before the write is gone
             self.assertEqual(track_pictures.totals(db), {self.camera_id: {"files": 1, "bytes": len(self.jpeg)}})
@@ -101,7 +101,7 @@ class TrackPictureTests(SceneTestCase):
         with connect() as db:
             db.execute("INSERT INTO track_keyframes(track_id,captured_at,jpeg) VALUES(?,?,?)", (track, AT.isoformat(), self.jpeg))
             self.assertEqual(track_pictures.totals(db), {})  # Not a file: not counted as one
-        self.assertEqual(track_pictures.read(self.row(track)), self.jpeg)
+        self.assertEqual(track_pictures._read(self.row(track)), self.jpeg)
         self.assertEqual(self.client.get(f"/api/ai/tracks/{track}/thumbnail").status_code, 200)
         with connect() as db:
             db.execute("DELETE FROM ai_detections WHERE track_id=?", (track,))
@@ -182,7 +182,7 @@ class TrackPictureTests(SceneTestCase):
         with connect() as db:
             self.assertIsNone(db.execute("SELECT 1 FROM track_picture_removals").fetchone())  # Not ours: dropped from the list, nothing deleted
         for path in (f"{self.camera_id}/footage.mp4", "../outside.jpg"):
-            self.assertIsNone(track_pictures.read({"relative_path": path, "jpeg": b""}))
+            self.assertIsNone(track_pictures._read({"relative_path": path, "jpeg": b""}))
 
     def test_an_idle_sweep_writes_nothing_and_the_pictures_are_counted_in_the_storage_figures(self):
         statements: list[str] = []

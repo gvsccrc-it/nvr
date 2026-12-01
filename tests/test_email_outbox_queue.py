@@ -1,7 +1,7 @@
 """The email outbox as a queue: claiming, retrying with longer waits, giving up, recovering after a restart, pruning (#648).
 
 Written on the outbox's own code before it moved to the shared delivery queue (app/delivery_queue.py), and unchanged by the move: what the
-outbox does with a queued email is the same."""
+outbox does with a queued email is the same. The pruning tests are #649's: old emails now go on an hourly pass, not after a successful send."""
 from __future__ import annotations
 
 import os
@@ -107,23 +107,38 @@ class OutboxQueueTests(unittest.TestCase):
         self.assertTrue(email_outbox.deliver_one())
         self.assertEqual((self.sent, self.row("cut off")["attempt_count"]), (["cut off"], 4))
 
-    def test_finished_emails_older_than_thirty_days_go_after_a_successful_send_and_only_then(self):
+    def test_finished_emails_older_than_thirty_days_go_on_an_hourly_pass_whether_or_not_anything_is_sent(self):
+        """They went only after a successful send, so when email stopped working nothing was removed (#649)."""
         old, recent = NOW - timedelta(days=30, seconds=1), NOW - timedelta(days=29)
         self.queue("old sent", status="sent", created=old)
         self.queue("old failed", status="failed", created=old)
         self.queue("old queued", status="queued", due=NOW + timedelta(days=1), created=old)  # Not finished: kept whatever its age
         self.queue("recent sent", status="sent", created=recent)
-        self.queue("mail")
-        self.failure = ms_mail.MailError("throttled", retryable=True)
-        email_outbox.deliver_one()
-        self.assertIsNotNone(self.row("old sent"))  # A failed send prunes nothing
-        self.failure = None
-        self.now = NOW + timedelta(seconds=2)
-        self.assertTrue(email_outbox.deliver_one())
-        with connect() as db:
-            left = sorted(row[0] for row in db.execute("SELECT id FROM email_outbox"))
-        self.assertEqual(left, ["mail", "old queued", "recent sent"])
+        self.failure = ms_mail.MailError("throttled", retryable=True)  # Email is not working
+        with patch.object(email_outbox, "_pruned_at", float("-inf")):
+            self.assertFalse(email_outbox.deliver_one())  # Nothing due, nothing sent
+            with connect() as db:
+                self.assertEqual(sorted(row[0] for row in db.execute("SELECT id FROM email_outbox")), ["old queued", "recent sent"])
+            self.queue("another old", status="sent", created=old)
+            email_outbox.deliver_one()
+            self.assertIsNotNone(self.row("another old"))  # Not again within the hour
+            self.assertEqual(email_outbox.prune_old(force=True), 1)
 
+    def test_an_hourly_pass_with_nothing_old_takes_no_write_lock(self):
+        import sqlite3
+
+        self.queue("recent sent", status="sent", created=NOW - timedelta(days=1))
+        seen: list[str] = []
+        real = sqlite3.connect
+
+        def watching(*args, **kwargs):
+            connection = real(*args, **kwargs)
+            connection.set_trace_callback(seen.append)
+            return connection
+
+        with patch("sqlite3.connect", watching):
+            self.assertEqual(email_outbox.prune_old(force=True), 0)
+        self.assertEqual([statement for statement in seen if statement.lstrip().upper().startswith(("BEGIN", "DELETE", "UPDATE", "INSERT"))], [])
 
 if __name__ == "__main__":
     unittest.main()

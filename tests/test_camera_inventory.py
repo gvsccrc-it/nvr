@@ -74,7 +74,7 @@ class CameraInventoryTests(unittest.TestCase):
 
         high = {"reachable": True, "audio": False, "video": {"codec": "h264", "width": 1920, "height": 1080}}
         low = {"reachable": True, "audio": False, "video": {"codec": "h264", "width": 640, "height": 360}}
-        with patch("app.api.cameras.resolve_camera_stream", new=AsyncMock(side_effect=[
+        with patch("app.camera_inventory.resolve_camera_stream", new=AsyncMock(side_effect=[
             CameraStreamSource(f"rtsp://fixture-old-user:{TEST_CAMERA_PASSWORD}@198.51.100.10:554/main", "http://198.51.100.10/onvif/device_service"),
             CameraStreamSource(f"rtsp://fixture-old-user:{TEST_CAMERA_PASSWORD}@198.51.100.10:554/sub", "http://198.51.100.10/onvif/device_service"),
         ])), patch_camera_probe(new=AsyncMock(side_effect=[high, low])):
@@ -90,7 +90,7 @@ class CameraInventoryTests(unittest.TestCase):
         self.assertEqual(created.json().get("live_substream_profile_token"), "sub-profile")
         camera_id = created.json()["id"]
 
-        with patch("app.api.cameras.resolve_camera_stream", new=AsyncMock(side_effect=[
+        with patch("app.camera_inventory.resolve_camera_stream", new=AsyncMock(side_effect=[
             CameraStreamSource(f"rtsp://fixture-new-user:{TEST_CAMERA_PASSWORD}@198.51.100.11:554/main", "http://198.51.100.11:8899/custom/service"),
             CameraStreamSource(f"rtsp://fixture-new-user:{TEST_CAMERA_PASSWORD}@198.51.100.11:554/sub", "http://198.51.100.11:8899/custom/service"),
         ])) as resolve, patch_camera_probe(new=AsyncMock(side_effect=[high, low])):
@@ -128,7 +128,7 @@ class CameraInventoryTests(unittest.TestCase):
         self.assertEqual(profiles.await_args.args[1:3], ("fixture-new-user", TEST_CAMERA_PASSWORD))
         self.assertNotIn(TEST_CAMERA_PASSWORD, loaded.text)
 
-        with patch("app.api.cameras.resolve_camera_stream", new=AsyncMock(return_value=CameraStreamSource(
+        with patch("app.camera_inventory.resolve_camera_stream", new=AsyncMock(return_value=CameraStreamSource(
             f"rtsp://fixture-new-user:{TEST_CAMERA_PASSWORD}@198.51.100.11:554/main", "http://198.51.100.11:8899/custom/service"
         ))) as resolve, patch_camera_probe(new=AsyncMock(return_value=high)):
             tested = self.client.post(f"/api/cameras/{camera_id}/source/test", json={
@@ -149,7 +149,7 @@ class CameraInventoryTests(unittest.TestCase):
         from app.onvif_stream import CameraStreamSource
 
         good = {"reachable": True, "video": {"codec": "h264", "width": 1280, "height": 720}}
-        with patch("app.api.cameras.resolve_camera_stream", new=AsyncMock(return_value=CameraStreamSource(
+        with patch("app.camera_inventory.resolve_camera_stream", new=AsyncMock(return_value=CameraStreamSource(
             f"rtsp://viewer:{TEST_CAMERA_PASSWORD}@198.51.100.20:554/main", "http://198.51.100.20/onvif/device_service"
         ))), patch_camera_probe(new=AsyncMock(return_value=good)):
             created = self.client.post("/api/cameras", json={
@@ -158,7 +158,7 @@ class CameraInventoryTests(unittest.TestCase):
             })
         self.assertEqual(created.status_code, 201, created.text)
 
-        with patch("app.api.cameras.resolve_camera_stream", new=AsyncMock(return_value=CameraStreamSource(
+        with patch("app.camera_inventory.resolve_camera_stream", new=AsyncMock(return_value=CameraStreamSource(
             f"rtsp://viewer:{TEST_CAMERA_PASSWORD}@198.51.100.21:554/main", "http://198.51.100.21/onvif/device_service"
         ))), patch_camera_probe(new=AsyncMock(return_value={"reachable": False, "reason": "Stream unavailable"})):
             rejected = self.client.put(f"/api/cameras/{created.json()['id']}/source", json={
@@ -176,7 +176,7 @@ class CameraInventoryTests(unittest.TestCase):
         from app.onvif_stream import CameraStreamSource
 
         capability = {"reachable": True, "video": {"codec": "h264", "width": 1280, "height": 720}}
-        with patch("app.api.cameras.resolve_camera_stream", new=AsyncMock(return_value=CameraStreamSource(
+        with patch("app.camera_inventory.resolve_camera_stream", new=AsyncMock(return_value=CameraStreamSource(
             f"rtsp://fixture-old-user:{TEST_CAMERA_PASSWORD}@198.51.100.40:554/main", "http://198.51.100.40/onvif/device_service"
         ))), patch_camera_probe(new=AsyncMock(return_value=capability)):
             created = self.client.post("/api/cameras", json={
@@ -185,7 +185,7 @@ class CameraInventoryTests(unittest.TestCase):
             })
         self.assertEqual(created.status_code, 201, created.text)
 
-        with patch("app.api.cameras.resolve_camera_stream", new=AsyncMock(return_value=CameraStreamSource(
+        with patch("app.camera_inventory.resolve_camera_stream", new=AsyncMock(return_value=CameraStreamSource(
             f"rtsp://renamed:{TEST_CAMERA_PASSWORD}@198.51.100.40:554/main", "http://198.51.100.40/onvif/device_service"
         ))) as resolve, patch_camera_probe(new=AsyncMock(return_value=capability)):
             updated = self.client.put(f"/api/cameras/{created.json()['id']}/source", json={
@@ -197,7 +197,7 @@ class CameraInventoryTests(unittest.TestCase):
         self.assertNotIn(TEST_CAMERA_PASSWORD, updated.text)
         self.assertNotIn("renamed", updated.text)
 
-        with patch("app.api.cameras.resolve_camera_stream", new=AsyncMock(return_value=CameraStreamSource(
+        with patch("app.camera_inventory.resolve_camera_stream", new=AsyncMock(return_value=CameraStreamSource(
             f"rtsp://renamed:{TEST_CAMERA_PASSWORD}@198.51.100.40:554/main", "http://198.51.100.40/onvif/device_service"
         ))) as resolve, patch_camera_probe(new=AsyncMock(return_value=capability)):
             tested = self.client.post(f"/api/cameras/{created.json()['id']}/source/test", json={

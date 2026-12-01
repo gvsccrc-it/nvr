@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import time
 import uuid
 from datetime import datetime, timedelta
 from typing import Any
@@ -133,6 +134,7 @@ def recover_inflight() -> None:
 def deliver_one() -> bool:
     """Send the next due email. Returns False when there was none."""
     queue_held_summary()
+    prune_old()
     row = delivery_queue.claim(QUEUE, _now())
     if row is None:
         return False
@@ -145,8 +147,25 @@ def deliver_one() -> bool:
         return True
     ms_mail.note_success()
     delivery_queue.succeeded(QUEUE, row["id"], now)
-    delivery_queue.prune(QUEUE, now)  # After a successful send only, as before; on a timer is #649
     return True
+
+
+PRUNE_EVERY_SECONDS = 3600.0
+_pruned_at = float("-inf")
+
+
+def prune_old(*, force: bool = False) -> int:
+    """Remove sent and given-up emails older than ``KEEP``, at most once an hour, and only when there are any (an idle pass takes no write
+    lock, #280). They used to go only after an email was sent successfully, so when email stopped working nothing was removed (#649)."""
+    global _pruned_at
+    if not force and time.monotonic() - _pruned_at < PRUNE_EVERY_SECONDS:
+        return 0
+    _pruned_at = time.monotonic()
+    now = _now()
+    with connect() as db:
+        if not has_row(db, "SELECT 1 FROM email_outbox WHERE status IN ('sent','failed') AND updated_at<? LIMIT 1", (_iso(now - KEEP),)):
+            return 0
+    return delivery_queue.prune(QUEUE, now)
 
 
 def recent(db: sqlite3.Connection, limit: int = 20) -> list[dict[str, Any]]:

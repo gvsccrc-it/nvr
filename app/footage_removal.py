@@ -15,7 +15,7 @@ Retention also keeps what is still inside its camera's policy; keeping a volume'
 administrator's delete is not stopped by an alarm's clip (docs/alarms.md; for one interval, the owner's decision of 1 December 2026): a
 preservation hold is what makes footage undeletable. Only the automatic removals are counted on the Privacy page; an administrator's are
 in the audit log (docs/retention-purpose.md, #139). A replaced disk took its footage with it, so its rows are forgotten whatever rested on
-them (#479; saying so beforehand is #647).
+them (#479); the administrator is shown what rests on them before confirming (#647).
 
 These were four pieces of code with their own checks, and one of them lacked a check the others had (#361). The table is
 tests/test_footage_removal.py.
@@ -161,11 +161,26 @@ def remove_all_of_camera(camera_id: str) -> tuple[str, int]:
     return "removed", removed
 
 
+def resting_on(db: sqlite3.Connection, where: str, values: tuple[Any, ...] | list[Any]) -> dict[str, int]:
+    """What rests on the recordings a filter selects: how many there are, the preservation holds in force on them, and the queued or
+    running exports that will read them. Asked before a replaced disk's rows are forgotten, so the administrator is told first (#647)."""
+    chosen = f"SELECT id FROM recording_segments WHERE {where}"
+    return {
+        "recordings": db.execute(f"SELECT COUNT(*) FROM recording_segments WHERE {where}", values).fetchone()[0],
+        "holds": db.execute(
+            "SELECT COUNT(*) FROM recording_holds h WHERE h.released_at IS NULL AND (h.expires_at IS NULL OR h.expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now')) "
+            f"AND h.segment_id IN ({chosen})", values).fetchone()[0],
+        "exports": db.execute(
+            "SELECT COUNT(DISTINCT e.id) FROM exports e JOIN export_sources x ON x.export_id=e.id WHERE e.status IN ('queued','running') "
+            f"AND x.segment_id IN ({chosen})", values).fetchone()[0],
+    }
+
+
 def forget_rows(where: str, values: tuple[Any, ...] | list[Any]) -> int:
     """Forget the recordings a filter selects because the disk they were on has been replaced (#479): rows only, a batch a transaction.
 
     Nothing is checked and no file is looked for: the footage went with the disk. A hold on it stays, resting on nothing, and a queued
-    export loses its source (telling the administrator so beforehand is #647)."""
+    export loses its source; ``resting_on`` says how many, and the administrator is shown that before confirming (#647)."""
     removed = 0
     while True:
         with connect() as db:

@@ -13,7 +13,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app import backup, footage_chain
-from app.exports import ExportManager, create_export_record, verify_evidence_bytes
+from app.evidence_package import verify_evidence_bytes
+from app.exports import ExportManager, create_export_record
 from app.preservation import delete_segment
 from app.retention import cleanup_expired_recordings
 from app.store import connect, initialize

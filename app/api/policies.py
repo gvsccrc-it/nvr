@@ -333,10 +333,8 @@ def set_volume_headroom(volume_id: str, payload: HeadroomRequest, admin: Adminis
         return {"volume_id": volume_id, **headroom.status(db, volume_id, usage.total if usage else None, usage.free if usage else None, configured_volumes())}
 
 
-@router.post("/api/storage/{volume_id}/new-disk")
-def use_new_disk(volume_id: str, admin: Administrator) -> dict[str, object]:
-    """"This is a new, empty disk": the administrator replaced a recordings disk on purpose. The disk mounted now becomes the volume, and the
-    rows of the footage that was on the old one are removed. Only for a volume the NVR is refusing to use, and only from a browser (#479)."""
+def _replaceable_volume(volume_id: str, admin) -> tuple[object, str]:
+    """The folder of a volume whose disk may be declared replaced, and what the NVR found there; refuses anything else."""
     from app import volume_marker
 
     if admin.token_id is not None:
@@ -353,10 +351,35 @@ def use_new_disk(volume_id: str, admin: Administrator) -> dict[str, object]:
     found = volume_marker.state(volume_id, path)
     if found == volume_marker.PRESENT:
         raise HTTPException(status_code=409, detail="This volume is the disk the NVR already records to: there is nothing to replace")
+    return path, found
+
+
+@router.get("/api/storage/{volume_id}/new-disk")
+def new_disk_consequences(volume_id: str, admin: Administrator) -> dict[str, object]:
+    """What "This is a new, empty disk" would forget, asked before the administrator confirms: the old disk's recordings, and the preservation
+    holds and queued or running exports that rest on them. Nothing can save that footage, but a hold left resting on nothing is a surprise
+    in a case file later (#647). Changes nothing."""
+    from app import volume_marker
+
+    _replaceable_volume(volume_id, admin)
+    resting = volume_marker.resting_on_footage(volume_id)
+    return {"volume_id": volume_id, "recordings": resting["recordings"], "holds": resting["holds"], "exports": resting["exports"]}
+
+
+@router.post("/api/storage/{volume_id}/new-disk")
+def use_new_disk(volume_id: str, admin: Administrator) -> dict[str, object]:
+    """"This is a new, empty disk": the administrator replaced a recordings disk on purpose. The disk mounted now becomes the volume, and the
+    rows of the footage that was on the old one are removed. Only for a volume the NVR is refusing to use, and only from a browser (#479).
+    The holds and exports that rested on that footage are counted first and kept in the audit row (#647)."""
+    from app import volume_marker
+
+    path, found = _replaceable_volume(volume_id, admin)
+    resting = volume_marker.resting_on_footage(volume_id)
     removed = volume_marker.adopt(volume_id, path, clear_footage=True)
     with connect() as db:
-        record(db, int(admin["id"]), "storage_disk_replaced", "storage_volume", volume_id, was=found, footage_rows_removed=removed)
-    return {"volume_id": volume_id, "footage_rows_removed": removed}
+        record(db, int(admin["id"]), "storage_disk_replaced", "storage_volume", volume_id, was=found, footage_rows_removed=removed,
+               holds_left_without_footage=resting["holds"], exports_left_without_footage=resting["exports"])
+    return {"volume_id": volume_id, "footage_rows_removed": removed, "holds": resting["holds"], "exports": resting["exports"]}
 
 
 @router.get("/api/camera-groups/{group_id}/storage-volume")

@@ -20,6 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 from app import cases, copies_budget, exports, package_checks
+from app import evidence_package as evidence_check  # This file has a helper of the module's own name
 from app.recording import recordings_path
 from tests.test_access_grants import GrantCase
 from tests.test_evidence_memory import evidence_package
@@ -83,16 +84,16 @@ class CraftedPackageTests(unittest.TestCase):
     def test_an_integrity_manifest_declaring_far_more_than_a_genuine_one_is_refused_without_being_inflated(self):
         upload = deflated({"integrity.json": bomb(200), "metadata.json": b"{}"})
         self.assertLess(len(upload), 2 * MIB)  # The ticket's case: 200 MB of JSON in a small upload
-        result = self.bounded(lambda: exports.verify_evidence_bytes(upload, "job-1"))
+        result = self.bounded(lambda: evidence_check.verify_evidence_bytes(upload, "job-1"))
         self.assertFalse(result["checksums_valid"])
         self.assertIn("integrity.json is larger than a genuine package's", result["error"])
 
     def test_metadata_and_chain_are_bounded_as_well(self):
         manifest = lambda *names: json.dumps({"algorithm": "sha256", "files": [{"path": name, "size_bytes": 0, "sha256": ""} for name in names]}).encode()  # noqa: E731
         metadata_bomb = deflated({"integrity.json": manifest("metadata.json"), "metadata.json": bomb(64)})
-        self.assertIn("metadata.json is larger", self.bounded(lambda: exports.verify_evidence_bytes(metadata_bomb, "job-1"))["error"])
+        self.assertIn("metadata.json is larger", self.bounded(lambda: evidence_check.verify_evidence_bytes(metadata_bomb, "job-1"))["error"])
         chain_bomb = deflated({"integrity.json": manifest("chain.json"), "chain.json": bomb(64)})
-        self.assertIn("chain.json is larger", self.bounded(lambda: exports.verify_chain_member(zipfile.ZipFile(io.BytesIO(chain_bomb))))["error"])
+        self.assertIn("chain.json is larger", self.bounded(lambda: evidence_check.verify_chain_member(zipfile.ZipFile(io.BytesIO(chain_bomb))))["error"])
 
     def test_a_case_document_is_bounded_too(self):
         upload = case_package([])
@@ -106,14 +107,14 @@ class CraftedPackageTests(unittest.TestCase):
 
     def test_deeply_nested_json_is_an_invalid_package_not_a_server_error(self):
         nested = b"[" * 200_000 + b"]" * 200_000
-        result = exports.verify_evidence_bytes(deflated({"integrity.json": nested}), "job-1")
+        result = evidence_check.verify_evidence_bytes(deflated({"integrity.json": nested}), "job-1")
         self.assertFalse(result["checksums_valid"])
         self.assertIn("nested too deeply", result["error"])
 
     def test_more_members_than_a_genuine_package_has_is_refused_before_the_directory_is_read(self):
         upload = deflated({f"file-{number}": b"" for number in range(package_checks.MAX_MEMBERS + 1)})
         with mock.patch.object(zipfile, "ZipFile", side_effect=AssertionError("the directory was read")):
-            result = exports.verify_evidence_bytes(upload, "job-1")
+            result = evidence_check.verify_evidence_bytes(upload, "job-1")
         self.assertIn(f"more than {package_checks.MAX_MEMBERS} files", result["error"])
 
     def test_a_case_package_and_its_clips_share_one_inflation_budget(self):
@@ -123,7 +124,7 @@ class CraftedPackageTests(unittest.TestCase):
             evidence_package(path, 3 * MIB, export_id=f"clip-{number}")
             clips.append(path.read_bytes())
         upload = case_package(clips)
-        with mock.patch.object(exports, "MAX_VERIFY_PACKAGE_BYTES", len(upload) + 4 * MIB):  # Room for the package and one clip, not two
+        with mock.patch.object(evidence_check, "MAX_VERIFY_PACKAGE_BYTES", len(upload) + 4 * MIB):  # Room for the package and one clip, not two
             result = cases.verify_package_bytes(upload, "case-1", "package-1")
         self.assertEqual([clip["valid"] for clip in result["clips"]], [True, False])
         self.assertIn("exceeds the verification size limit", result["clips"][1]["error"])
