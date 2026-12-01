@@ -703,7 +703,10 @@ def drain(now: datetime | None = None, limit: int = BATCH, opener: Callable[[Tie
     sweep_switched()
     sweep_orphans(opener)
     with connect() as db:
-        interrupted = [row[0] for row in db.execute("SELECT segment_id FROM tier_moves WHERE state='copying' AND last_error IS NULL ORDER BY segment_id")]
+        # Also a move that failed and whose recording has since been removed (retention, or a replaced disk): no candidate query finds it
+        # again, so its row, and its copy in the tier, stayed for good (#647). ``move_segment`` hands the copy to the orphan sweep.
+        interrupted = [row[0] for row in db.execute(
+            "SELECT segment_id FROM tier_moves m WHERE state='copying' AND (last_error IS NULL OR NOT EXISTS (SELECT 1 FROM recording_segments s WHERE s.id=m.segment_id)) ORDER BY segment_id")]
         policies = db.execute("SELECT * FROM tier_policies WHERE enabled=1").fetchall()
     for segment_id in interrupted:
         count(move_segment(segment_id, fixed or _now(), opener))

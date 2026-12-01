@@ -35,6 +35,16 @@ interface Forecast { cameras: CameraForecast[]; disks: { volume_ids: string[]; f
 /** States that need more than their one word (#479): the folder is there but the disk the NVR recorded to is not. */
 const VOLUME_STATE: Record<string, string> = { disk_not_mounted: "disk not mounted", wrong_disk: "another NVR's disk", read_only: "read only" };
 
+/** What forgetting a replaced disk's footage takes with it, in a sentence each; says so when nothing rests on it. */
+function newDiskConsequences(resting: { recordings: number; holds: number; exports: number }): string {
+  const count = (number: number, one: string, many: string) => `${number} ${number === 1 ? one : many}`;
+  const lines = [`${count(resting.recordings, "recording", "recordings")} will be forgotten.`];
+  if (resting.holds) lines.push(`${count(resting.holds, "preservation hold rests", "preservation holds rest")} on that footage and will be left with nothing to preserve.`);
+  if (resting.exports) lines.push(`${count(resting.exports, "queued or running export", "queued or running exports")} will lose footage.`);
+  if (!resting.holds && !resting.exports) lines.push("No preservation hold and no queued export rests on that footage.");
+  return lines.join("\n");
+}
+
 /**
  * A volume the NVR is refusing to use, and the one way to tell it the disk was replaced on purpose.
  * Nothing is recorded to such a volume and none of its footage is removed until its disk is back or this is confirmed.
@@ -44,10 +54,15 @@ function ReplacedDisk({ volume, onDone }: { volume: Volume; onDone: () => void }
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<number | null>(null);
   async function replace() {
-    if (!window.confirm(`Use the disk now mounted for “${volume.id}” as a new, empty disk? The NVR will forget the footage that was on the old disk: it can no longer be played or exported from this NVR, even if the old disk is connected again.`)) return;
     setBusy(true);
     setError(null);
     try {
+      // What rests on the old disk's footage is said before anything is forgotten (#647).
+      const resting = await api<{ recordings: number; holds: number; exports: number }>(`/api/storage/${encodeURIComponent(volume.id)}/new-disk`);
+      if (!window.confirm(`Use the disk now mounted for “${volume.id}” as a new, empty disk? The NVR will forget the footage that was on the old disk: it can no longer be played or exported from this NVR, even if the old disk is connected again.\n\n${newDiskConsequences(resting)}`)) {
+        setBusy(false);
+        return;
+      }
       const result = await api<{ footage_rows_removed: number }>(`/api/storage/${encodeURIComponent(volume.id)}/new-disk`, { method: "POST" });
       setDone(result.footage_rows_removed);
       onDone();
