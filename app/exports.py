@@ -390,6 +390,24 @@ def _contiguous_segments(segments: list[dict[str, Any]]) -> list[dict[str, Any]]
     return placed
 
 
+def camera_footage(db: sqlite3.Connection, camera_id: str, start: datetime, end: datetime) -> tuple[list[dict[str, Any]], list[dict[str, float]], list[dict[str, Any]]]:
+    """One camera's footage in a range: its recorded files placed as they follow each other, the privacy zones to draw, and the spans to play.
+
+    The one place this is worked out. An export and a redaction review of the same range must agree on it to the microsecond, because the
+    review's boxes are keyed to this timeline; when the review worked its own out without placing files end to end, the two disagreed at
+    every join between files and the export was refused as if the footage had changed (#645)."""
+    segments = _contiguous_segments([dict(item) for item in db.execute(
+        "SELECT id,relative_path,starts_at,ends_at,size_bytes,tier_id FROM recording_segments "
+        "WHERE camera_id=? AND starts_at<? AND ends_at>? AND unavailable_at IS NULL ORDER BY starts_at",
+        (camera_id, end.isoformat(), start.isoformat()),
+    ).fetchall()])
+    # Privacy masks: burn in the mask over the whole camera if any of its footage needs it.
+    zones: list[dict[str, float]] = []
+    for segment in segments:
+        zones = zones or privacy.server_zones(db, camera_id, _parse_time(segment["starts_at"]))
+    return segments, zones, _unique_output_spans(start, end, segments)
+
+
 def _unique_output_spans(start: datetime, end: datetime, segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Trim, order, and de-duplicate indexed source intervals for one camera."""
     cursor = start
@@ -873,18 +891,10 @@ def _reserve_sources(job: "_ExportJob", acquired: list[Path]) -> tuple[list[dict
             camera = db.execute("SELECT id,name,audio_supported,audio_enabled FROM cameras WHERE id=?", (camera_id,)).fetchone()
             if camera is None:
                 raise RuntimeError("A selected camera was removed before export started")
-            segments = _contiguous_segments([dict(item) for item in db.execute(
-                "SELECT id,relative_path,starts_at,ends_at,size_bytes,tier_id FROM recording_segments "
-                "WHERE camera_id=? AND starts_at<? AND ends_at>? AND unavailable_at IS NULL ORDER BY starts_at",
-                (camera_id, end.isoformat(), start.isoformat()),
-            ).fetchall()])
-            # Privacy masks: burn in the mask over the whole camera if any of its footage needs it.
-            zones: list[dict[str, float]] = []
-            for segment in segments:
-                zones = zones or privacy.server_zones(db, camera_id, _parse_time(segment["starts_at"]))
+            segments, zones, spans = camera_footage(db, camera_id, start, end)
             per_camera.append({"camera_id": camera_id, "name": camera["name"], "index": index, "segments": segments, "privacy_zones": zones,
                                "audio_supported": bool(camera["audio_supported"]), "audio_enabled": bool(camera["audio_enabled"]),
-                               "spans": _unique_output_spans(start, end, segments)})
+                               "spans": spans})
             total_segments += len(segments)
             total_source_bytes += sum(int(segment["size_bytes"]) for segment in segments)
         if not total_segments:
