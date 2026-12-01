@@ -193,7 +193,7 @@ class NewDiskTests(MarkerCase):
         self.disk_did_not_mount()  # The old disk is gone; a new, empty one is in its place
         response = self.client.post("/api/storage/default/new-disk")
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json(), {"volume_id": "default", "footage_rows_removed": 4})
+        self.assertEqual(response.json(), {"volume_id": "default", "footage_rows_removed": 4, "holds": 0, "exports": 0})
         self.assertEqual(self.remaining_ids(), sorted(self.archive), "the other volume's footage is untouched")
         self.assertNotEqual(self.expected(), old)
         self.assertEqual(self.marker()["id"], self.expected())
@@ -202,7 +202,41 @@ class NewDiskTests(MarkerCase):
         with connect() as db:
             audit = db.execute("SELECT actor_id,resource_id,details_json FROM audit_log WHERE action='storage_disk_replaced'").fetchone()
         self.assertEqual((audit["actor_id"], audit["resource_id"]), (1, "default"))
-        self.assertEqual(json.loads(audit["details_json"]), {"was": "unmarked", "footage_rows_removed": 4})
+        self.assertEqual(json.loads(audit["details_json"]), {"was": "unmarked", "footage_rows_removed": 4, "holds_left_without_footage": 0, "exports_left_without_footage": 0})
+
+    def test_what_rests_on_the_old_disks_footage_is_said_first_and_kept_in_the_audit_row(self):
+        """Nothing can save the footage, but a hold left resting on nothing is a surprise in a case file later (#647)."""
+        held, exported = self.default[0], self.default[1]
+        with connect() as db:
+            db.execute("INSERT INTO recording_holds(id,segment_id,camera_id) VALUES('hold',?,?)", (held, self.cameras["north"]))
+            db.execute("INSERT INTO recording_holds(id,segment_id,camera_id,released_at) VALUES('released',?,?,?)", (held, self.cameras["north"], NOW.isoformat()))  # Not in force: not counted
+            db.execute("INSERT INTO recording_holds(id,segment_id,camera_id) VALUES('elsewhere',?,?)", (self.archive[0], self.cameras["south"]))  # The other volume's
+            for export, status in (("queued", "queued"), ("running", "running"), ("finished", "completed")):
+                db.execute("INSERT INTO exports(id,camera_ids_json,requested_start,requested_end,status,created_at,updated_at) VALUES(?,'[]',?,?,?,?,?)", (export, NOW.isoformat(), NOW.isoformat(), status, NOW.isoformat(), NOW.isoformat()))
+                db.execute("INSERT INTO export_sources(export_id,segment_id) VALUES(?,?)", (export, exported))
+            db.execute("INSERT INTO export_sources(export_id,segment_id) VALUES('queued',?)", (held,))  # One export, two of its sources: counted once
+        self.disk_did_not_mount()
+        asked = self.client.get("/api/storage/default/new-disk")
+        self.assertEqual(asked.status_code, 200, asked.text)
+        self.assertEqual(asked.json(), {"volume_id": "default", "recordings": 4, "holds": 1, "exports": 2})
+        self.assertEqual(len(self.remaining_ids()), 6)  # Asking forgets nothing
+        self.assertEqual(self.state(), "disk_not_mounted")
+        response = self.client.post("/api/storage/default/new-disk")
+        self.assertEqual(response.json(), {"volume_id": "default", "footage_rows_removed": 4, "holds": 1, "exports": 2})
+        with connect() as db:
+            details = json.loads(db.execute("SELECT details_json FROM audit_log WHERE action='storage_disk_replaced'").fetchone()[0])
+        self.assertEqual((details["holds_left_without_footage"], details["exports_left_without_footage"]), (1, 2))
+
+    def test_with_nothing_resting_on_the_footage_the_answer_says_none(self):
+        self.disk_did_not_mount()
+        self.assertEqual(self.client.get("/api/storage/default/new-disk").json(), {"volume_id": "default", "recordings": 4, "holds": 0, "exports": 0})
+
+    def test_asking_is_refused_exactly_as_replacing_is(self):
+        self.assertEqual(self.client.get("/api/storage/default/new-disk").status_code, 409)  # The right disk is there: nothing to replace
+        self.assertEqual(self.client.get("/api/storage/nowhere/new-disk").status_code, 404)
+        self.disk_did_not_mount()
+        self.as_admin(token_id="token")
+        self.assertEqual(self.client.get("/api/storage/default/new-disk").status_code, 403)
 
     def remaining_ids(self) -> list[int]:
         with connect() as db:

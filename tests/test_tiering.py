@@ -564,6 +564,21 @@ class ObjectStoreTierTests(TierCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM tier_moves").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM tier_orphans").fetchone()[0], 1)
 
+    def test_a_failed_move_whose_footage_was_then_removed_is_cleared_by_the_next_pass(self):
+        """No candidate query finds a move again once its recording has gone, and a pass used to retry only moves with no error: the move's
+        row, and whatever of its copy reached the tier, stayed for good (#647)."""
+        segment_id, _ = self.segment(self.d1, 40)
+        self.policy(self.s3_tier())
+        self.stub.fail["PUT"] = 503
+        self.assertEqual(tiering.run_once(), {"failed": 1})
+        with connect() as db:
+            self.assertIsNotNone(db.execute("SELECT last_error FROM tier_moves WHERE segment_id=?", (segment_id,)).fetchone()[0])
+            db.execute("DELETE FROM recording_segments WHERE id=?", (segment_id,))  # Retention, or a replaced disk
+        self.stub.fail.clear()
+        self.assertEqual(tiering.run_once(), {"gone": 1})
+        with connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM tier_moves").fetchone()[0], 0)
+
     def test_hash_chain_verification_passes_for_footage_in_a_bucket(self):
         first, _ = self.segment(self.d1, 40)
         second, _ = self.segment(self.d1, 41)

@@ -181,6 +181,15 @@ def explain(volume_state: str) -> str:
             "and none of its footage is removed until it is back. Check that the disk is connected and mounted")
 
 
+def resting_on_footage(volume_id: str) -> dict[str, int]:
+    """What ``adopt(..., clear_footage=True)`` would forget for this volume, and what rests on it: recordings, holds in force, queued or running exports (#647)."""
+    from . import footage_removal
+    from .storage import configured_volumes
+
+    with connect() as db:
+        return footage_removal.resting_on(db, *_prefix_filter(volume_id, configured_volumes(), available_only=False))
+
+
 def adopt(volume_id: str, path: Path, *, clear_footage: bool) -> int:
     """The administrator says the disk now mounted is the volume from here on (a new, empty disk, or the disks of a restored installation).
     With ``clear_footage`` the rows of the footage that was on the old disk are removed; returns how many."""
