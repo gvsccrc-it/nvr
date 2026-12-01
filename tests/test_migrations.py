@@ -13,6 +13,7 @@ from unittest import mock
 
 from fastapi.testclient import TestClient
 
+from app import disk_room
 import app.migrations as migrations
 from app.migrations import m0001_baseline
 from app.store import connect, database_path, initialize
@@ -305,7 +306,7 @@ class MigrationTests(unittest.TestCase):
         def usage(target):
             return types.SimpleNamespace(total=total, used=total - (1 << 30), free=(1 << 30) if old.exists() else (5 << 30))
 
-        with pending, mock.patch.object(migrations.shutil, "disk_usage", usage):
+        with pending, mock.patch.object(disk_room, "usage", usage):
             initialize()
         self.assertFalse(old.exists())
         self.assertEqual(len(self._copies()), 1)
@@ -321,7 +322,7 @@ class MigrationTests(unittest.TestCase):
         os.utime(old, (1, 1))
         total = 40 << 30
         usage = lambda target: types.SimpleNamespace(total=total, used=total, free=0)  # noqa: E731
-        with pending, mock.patch.object(migrations.shutil, "disk_usage", usage), self.assertRaisesRegex(migrations.MigrationError, "not enough free disk space"):
+        with pending, mock.patch.object(disk_room, "usage", usage), self.assertRaisesRegex(migrations.MigrationError, "not enough free disk space"):
             initialize()
         self.assertTrue(old.exists())
         self.assertEqual(self._versions(), before)
@@ -330,7 +331,7 @@ class MigrationTests(unittest.TestCase):
         pending = self._database_with_a_pending_migration()
         before = self._versions()
         usage = lambda target: types.SimpleNamespace(total=100, used=100, free=0)  # noqa: E731
-        with pending, mock.patch.object(migrations.shutil, "disk_usage", usage), self.assertRaisesRegex(migrations.MigrationError, "not enough free disk space"):
+        with pending, mock.patch.object(disk_room, "usage", usage), self.assertRaisesRegex(migrations.MigrationError, "not enough free disk space"):
             initialize()
         self.assertEqual(self._versions(), before)
         self.assertEqual(self._copies(), [])
@@ -342,13 +343,13 @@ class MigrationTests(unittest.TestCase):
         size = migrations._database_bytes(self.path)
         total = 100 << 30  # A 100 GB disk: 5 GB must stay free after the copy
         short = lambda target: types.SimpleNamespace(total=total, used=total - size - (4 << 30), free=size + (4 << 30))  # noqa: E731
-        with pending, mock.patch.object(migrations.shutil, "disk_usage", short), \
+        with pending, mock.patch.object(disk_room, "usage", short), \
                 self.assertRaisesRegex(migrations.MigrationError, r"5120 MB must stay free after it so the disk never fills"):
             initialize()
         self.assertEqual(self._versions(), before)
         self.assertEqual(self._copies(), [])
         room = lambda target: types.SimpleNamespace(total=total, used=total - size - (6 << 30), free=size + (6 << 30))  # noqa: E731
-        with pending, mock.patch.object(migrations.shutil, "disk_usage", room):
+        with pending, mock.patch.object(disk_room, "usage", room):
             initialize()
         self.assertEqual(len(self._copies()), 1)
         self.assertEqual(self._versions()[-1], migrations.latest_version() + 1)
