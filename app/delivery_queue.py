@@ -5,7 +5,7 @@ same steps. A fix made in one copy was not made in the others (#379, #527, #353 
 only what it sends and how one attempt is made, and describes its table with a ``Queue``.
 
 The tables stay as they are, with their own column and status names (the owner's decision of 1 December 2026: no migration), so a
-``Queue`` names them. Channels move here one at a time; the email outbox is the first, and a ``Queue`` grows a field when a channel that
+``Queue`` names them. Channels move here one at a time (the email outbox, then digests), and a ``Queue`` grows a field when a channel that
 needs it moves (sending one at a time for each destination, for webhooks and rule actions).
 
 What every caller relies on:
@@ -30,25 +30,31 @@ class Queue:
     stamp: Callable[[datetime], str]
     retry_seconds: tuple[int, ...]  # The wait after the first failure, the second, ...; the last is used from then on
     max_attempts: int
-    keep: timedelta  # How long a finished row is kept for the recent list
+    keep: timedelta | None = None  # How long a finished row is kept for the recent list; None when the rows go with what they belong to
     sending: str = "sending"
     done: str = "sent"
     failed: str = "failed"
     done_at: str = "sent_at"  # The column a successful send's time is written to
     error: str = "last_error"
+    response_status: bool = False  # Whether the table keeps the receiver's HTTP status for each attempt
+    # What a claim needs beside the row itself (the action's settings and secret, say): more columns, and the joins that supply them.
+    # The queue's own table is ``d`` in both.
+    extra_columns: str = ""
+    joins: str = ""
 
 
 def claim(queue: Queue, now: datetime) -> dict[str, Any] | None:
     """The next due row, marked as being sent, with ``attempt_count`` already counting this attempt; None when nothing is due.
     Due rows go in the order they became due, then the order they were made."""
     stamp = queue.stamp(now)
-    due = f"FROM {queue.table} WHERE status='queued' AND next_attempt_at<=?"
+    columns = "d.*" + (f",{queue.extra_columns}" if queue.extra_columns else "")
     with connect() as db:
-        if not has_row(db, f"SELECT 1 {due} LIMIT 1", (stamp,)):
+        if not has_row(db, f"SELECT 1 FROM {queue.table} WHERE status='queued' AND next_attempt_at<=? LIMIT 1", (stamp,)):
             return None
         db.execute("BEGIN IMMEDIATE")
         try:
-            row = db.execute(f"SELECT * {due} ORDER BY next_attempt_at,created_at LIMIT 1", (stamp,)).fetchone()
+            row = db.execute(f"SELECT {columns} FROM {queue.table} d {queue.joins} WHERE d.status='queued' AND d.next_attempt_at<=? "
+                             "ORDER BY d.next_attempt_at,d.created_at LIMIT 1", (stamp,)).fetchone()
             if row is None:  # Another claimer took it between the read and the lock
                 db.execute("COMMIT")
                 return None
@@ -61,20 +67,22 @@ def claim(queue: Queue, now: datetime) -> dict[str, Any] | None:
     return {**dict(row), "attempt_count": attempt}
 
 
-def succeeded(queue: Queue, row_id: str, now: datetime) -> None:
+def succeeded(queue: Queue, row_id: str, now: datetime, *, response_status: int | None = None) -> None:
     stamp = queue.stamp(now)
+    answered, values = ("response_status=?,", (response_status,)) if queue.response_status else ("", ())
     with connect() as db:
-        db.execute(f"UPDATE {queue.table} SET status=?,{queue.error}=NULL,{queue.done_at}=?,updated_at=? WHERE id=?", (queue.done, stamp, stamp, row_id))
+        db.execute(f"UPDATE {queue.table} SET status=?,{answered}{queue.error}=NULL,{queue.done_at}=?,updated_at=? WHERE id=?", (queue.done, *values, stamp, stamp, row_id))
 
 
-def failed(queue: Queue, row_id: str, attempt: int, error: str, now: datetime, *, retryable: bool) -> bool:
+def failed(queue: Queue, row_id: str, attempt: int, error: str, now: datetime, *, retryable: bool, response_status: int | None = None) -> bool:
     """Record a failed attempt. A failure that may pass is queued again after a wait that grows with each attempt, until ``max_attempts``;
     any other is given up. Returns whether it will be tried again."""
     retry = retryable and attempt < queue.max_attempts
     wait = queue.retry_seconds[min(attempt - 1, len(queue.retry_seconds) - 1)]
+    answered, values = ("response_status=?,", (response_status,)) if queue.response_status else ("", ())
     with connect() as db:
-        db.execute(f"UPDATE {queue.table} SET status=?,{queue.error}=?,next_attempt_at=?,updated_at=? WHERE id=?",
-                   ("queued" if retry else queue.failed, error, queue.stamp(now + timedelta(seconds=wait)), queue.stamp(now), row_id))
+        db.execute(f"UPDATE {queue.table} SET status=?,{answered}{queue.error}=?,next_attempt_at=?,updated_at=? WHERE id=?",
+                   ("queued" if retry else queue.failed, *values, error, queue.stamp(now + timedelta(seconds=wait)), queue.stamp(now), row_id))
     return retry
 
 
@@ -86,5 +94,7 @@ def recover(queue: Queue, now: datetime) -> None:
 
 def prune(queue: Queue, now: datetime) -> int:
     """Remove finished rows (sent or given up) last touched more than ``keep`` ago; returns how many."""
+    if queue.keep is None:
+        return 0
     with connect() as db:
         return db.execute(f"DELETE FROM {queue.table} WHERE status IN (?,?) AND updated_at<?", (queue.done, queue.failed, queue.stamp(now - queue.keep))).rowcount
