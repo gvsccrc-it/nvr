@@ -19,6 +19,7 @@ and ``track_keyframes`` keeps only where it is (``relative_path``, from the reco
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -109,9 +110,10 @@ def _file(relative_path: str) -> Path:
     return path
 
 
-def read(row: sqlite3.Row | None) -> bytes | None:
+def _read(row: sqlite3.Row | None) -> bytes | None:
     """A ``track_keyframes`` row's picture, **unmasked**: from its file, or from the row itself for one stored before pictures were files.
-    None when there is none to be had (no row, the file gone, its volume away). Callers draw the privacy masks before it goes anywhere."""
+    None when there is none to be had (no row, the file gone, its volume away). Private to this module: nothing outside it is handed an
+    unmasked picture. ``masked`` and ``masked_sync`` are what callers use (#652)."""
     if row is None:
         return None
     if not row["relative_path"]:
@@ -124,6 +126,36 @@ def read(row: sqlite3.Row | None) -> bytes | None:
     except (OSError, ValueError):
         return None
     return data if data.startswith(b"\xff\xd8") else None
+
+
+def _picture_and_zones(camera_id: str, row: sqlite3.Row | None) -> tuple[bytes | None, list[dict[str, float]]]:
+    """The unmasked picture and the camera's privacy zones as they were when it was taken. ``row`` is a ``track_keyframes`` row with at
+    least ``jpeg``, ``relative_path`` and ``captured_at``."""
+    from . import privacy
+
+    if row is None:
+        return None, []
+    with connect() as db:
+        zones = privacy.server_zones(db, camera_id, datetime.fromisoformat(row["captured_at"]))
+    return _read(row), zones
+
+
+async def masked(camera_id: str, row: sqlite3.Row | None) -> bytes | None:
+    """An object's picture with its camera's privacy masks drawn over it, for a caller on the event loop. None when there is no picture to
+    be had. Raises when a mask cannot be drawn: never the unmasked picture. The drawing is ``privacy.mask_jpeg``'s, which keeps what it
+    has drawn and limits how many are drawn at once (#522)."""
+    from . import privacy
+
+    picture, zones = await asyncio.to_thread(_picture_and_zones, camera_id, row)
+    return None if picture is None else await privacy.mask_jpeg(picture, zones)
+
+
+def masked_sync(camera_id: str, row: sqlite3.Row | None) -> bytes | None:
+    """``masked`` for a synchronous caller. None when there is no picture, and also when a mask cannot be drawn: never the unmasked picture."""
+    from . import privacy
+
+    picture, zones = _picture_and_zones(camera_id, row)
+    return None if picture is None else privacy.mask_jpeg_sync(picture, zones)
 
 
 def totals(db: sqlite3.Connection) -> dict[str, dict[str, int]]:

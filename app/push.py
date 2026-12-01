@@ -534,10 +534,9 @@ def thumbnail(alarm_id: str) -> bytes | None:
             "SELECT id,relative_path,starts_at FROM recording_segments WHERE camera_id=? AND starts_at<=? AND ends_at>? AND unavailable_at IS NULL ORDER BY starts_at DESC LIMIT 1",
             (alarm["camera_id"], alarm["occurred_at"], alarm["occurred_at"])).fetchone()
         keyframe = db.execute("SELECT jpeg,relative_path,captured_at FROM track_keyframes WHERE track_id=?", (alarm["track_id"],)).fetchone() if alarm["track_id"] else None
-        from .privacy import drawbox_filter, mask_jpeg_sync, server_zones
+        from .privacy import drawbox_filter, server_zones
 
         segment_zones = server_zones(db, alarm["camera_id"], datetime.fromisoformat(segment["starts_at"])) if segment is not None else []
-        keyframe_zones = server_zones(db, alarm["camera_id"], datetime.fromisoformat(keyframe["captured_at"])) if keyframe is not None else []
     if segment is not None and shutil.which("ffmpeg"):
         cache_key = (alarm_id, str(segment["id"]), json.dumps(segment_zones))
         if cache_key in _THUMBNAILS:
@@ -567,8 +566,7 @@ def thumbnail(alarm_id: str) -> bytes | None:
     # Privacy masks apply to the keyframe too; if one cannot be drawn there is no picture at all.
     from . import track_pictures
 
-    picture = track_pictures.read(keyframe)  # A file on the recordings volume (#512), or the row's own picture for an older one
-    return mask_jpeg_sync(picture, keyframe_zones) if picture else None
+    return track_pictures.masked_sync(alarm["camera_id"], keyframe)  # A file on the recordings volume (#512), or the row's own picture for an older one
 
 
 def recover_inflight() -> None:
