@@ -41,7 +41,7 @@ from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from . import base64url, maintenance
+from . import base64url, delivery_queue, maintenance
 from .access import may_view_camera
 from .alarms import label_text
 from .credentials import decrypt, derived_key, encrypt
@@ -409,26 +409,19 @@ def _queue_for_alarm(db: sqlite3.Connection, alarm_id: str, reminder: str | None
 
 # --- delivery ---------------------------------------------------------------------------
 
-def _claim(db: sqlite3.Connection) -> sqlite3.Row | None:
-    if not has_row(db, "SELECT 1 FROM push_deliveries WHERE status='queued' AND next_attempt_at<=? LIMIT 1", (_now().isoformat(),)):
-        return None
-    db.execute("BEGIN IMMEDIATE")
-    try:
-        row = db.execute(
-            "SELECT d.id,d.payload_json,d.attempt_count,d.alarm_id,s.id AS subscription_id,s.user_id,s.kind,s.endpoint,s.p256dh,s.auth,a.camera_id FROM push_deliveries d "
-            "JOIN push_subscriptions s ON s.id=d.subscription_id LEFT JOIN alarms a ON a.id=d.alarm_id "  # No alarm: a maintenance reminder to its opener
-            "WHERE d.status='queued' AND d.next_attempt_at<=? ORDER BY d.next_attempt_at LIMIT 1",
-            (_now().isoformat(),)).fetchone()
-        if row is not None:
-            db.execute("UPDATE push_deliveries SET status='sending',attempt_count=attempt_count+1 WHERE id=?", (row["id"],))
-    except BaseException:
-        db.execute("ROLLBACK")
-        raise
-    db.execute("COMMIT")
-    return row
+# Only the claim is the shared queue's (#648): finishing and recovery below are this module's own, so the fields about them are not used.
+QUEUE = delivery_queue.Queue(
+    table="push_deliveries", stamp=datetime.isoformat, retry_seconds=RETRY_SECONDS, max_attempts=MAX_ATTEMPTS, has_updated_at=False, order="d.next_attempt_at",
+    extra_columns="s.id AS subscription_id,s.user_id,s.kind,s.endpoint,s.p256dh,s.auth,a.camera_id",
+    joins="JOIN push_subscriptions s ON s.id=d.subscription_id LEFT JOIN alarms a ON a.id=d.alarm_id")  # No alarm: a maintenance reminder to its opener
 
 
-def _finish(delivery: sqlite3.Row, status_code: int | None, error: str | None) -> str:
+def _claim() -> dict[str, Any] | None:
+    """The next due delivery with its device and camera; ``attempt_count`` already counts this attempt."""
+    return delivery_queue.claim(QUEUE, _now())
+
+
+def _finish(delivery: dict[str, Any], status_code: int | None, error: str | None) -> str:
     now = _now()
     with connect() as db:
         if status_code is not None and 200 <= status_code < 300:
@@ -440,7 +433,7 @@ def _finish(delivery: sqlite3.Row, status_code: int | None, error: str | None) -
             db.execute("DELETE FROM push_subscriptions WHERE id=?", (delivery["subscription_id"],))
             return "removed"
         db.execute("UPDATE push_subscriptions SET last_failure_at=? WHERE id=?", (now.isoformat(), delivery["subscription_id"]))
-        attempts = int(delivery["attempt_count"]) + 1
+        attempts = int(delivery["attempt_count"])  # Counted when it was claimed
         if attempts >= MAX_ATTEMPTS or status_code in (400, 413) or (status_code is None and error and error.startswith("invalid:")):
             db.execute("UPDATE push_deliveries SET status='failed',last_error=? WHERE id=?", (error, delivery["id"]))
             return "failed"
@@ -477,8 +470,7 @@ def deliver_due(client: httpx.Client | None = None, limit: int = 50) -> list[str
         with connect() as db:
             private, public = _keys(db)
         for _ in range(limit):
-            with connect() as db:
-                delivery = _claim(db)
+            delivery = _claim()
             if delivery is None:
                 break
             with connect() as db:
