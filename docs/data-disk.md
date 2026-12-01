@@ -46,6 +46,7 @@ What to do: free space on the host's system disk (the list above says which of t
 Before it makes a **copy before an upgrade** or a **configuration backup**, the NVR checks that, once the file is written, at least **5% of the disk, and never less than 256 MB,** would still be free (on a 47 GB disk, about 2.4 GB). If not, it does not start the file, and logs and returns a message saying how much room is needed where:
 
 - a backup is refused (the nightly self-test then reports the backup as stale). The same applies to the configuration a primary sends its failover standby, which is made the same way. Free space, or send backups to another disk with `NVR_BACKUP_PATH`;
+- a failover standby's copy of the primary's configuration is refused the same way (#682): the standby's failover status and its sync incident carry the message, and the next sync is tried as usual once there is room;
 - an upgrade first removes older copies before upgrades, oldest first, only as far as needed (as before). If there is still not enough room, the NVR does not start, and says so; nothing in the database is changed.
 
 Restoring a backup and checking one (`python -m app.backup restore` and `verify`) are run by a person during a recovery. They keep their older, smaller margin of 64 MB, so that a nearly full disk does not stop a recovery.
