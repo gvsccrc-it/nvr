@@ -22,18 +22,38 @@ def required() -> bool:
     return os.environ.get("NVR_REQUIRE_PLATE_MODELS") == "1"
 
 
+DOWNLOAD_ATTEMPTS = 5
+DOWNLOAD_PAUSE_SECONDS = 2.0
+
+
+def _download(url: str) -> bytes:
+    """A model file, asked for again a few times before giving up. The models are on GitHub release pages, which answer with a redirect to
+    a short-lived signed address; now and then that address has expired by the time it is followed (``HTTP Error 618: jwt:expired``), and
+    asking again gets a new one. Asked once, that failed four CI jobs in a day without running a test (#675)."""
+    import time
+    import urllib.request
+
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310 - the URL is pinned in the registry, https
+                return response.read()
+        except OSError:
+            if attempt == DOWNLOAD_ATTEMPTS:
+                raise
+            time.sleep(DOWNLOAD_PAUSE_SECONDS)
+    raise AssertionError("unreachable")
+
+
 def folder() -> Path | None:
     if "folder" in _state:
         return _state["folder"]  # type: ignore[return-value]
-    import urllib.request
     _CACHE.mkdir(parents=True, exist_ok=True)
     try:
         for model in plate_models.SHIPPED:
             target = _CACHE / model.name
             if plate_models.file_ok(model, _CACHE):
                 continue
-            with urllib.request.urlopen(model.url, timeout=60) as response:  # noqa: S310 - the URL is pinned in the registry, https
-                data = response.read()
+            data = _download(model.url)
             temporary = target.with_suffix(target.suffix + ".part")
             temporary.write_bytes(data)
             temporary.replace(target)
