@@ -338,7 +338,7 @@ class EndedWithTheWorkerTests(unittest.TestCase):
 
         async def scenario():
             source = KeyframeSource(lambda: "rtsp://camera.example.test/main")
-            with patch.object(keyframes.asyncio, "create_subprocess_exec", never_finishes), patch.object(keyframes.shutil, "which", return_value="ffmpeg"):
+            with patch.object(keyframes.asyncio, "create_subprocess_exec", never_finishes), patch.object(keyframes.camera_stream, "ffmpeg", return_value="ffmpeg"):
                 waiting = asyncio.ensure_future(source.frame(timeout=20))
                 for _ in range(500):
                     if started:

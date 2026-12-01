@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
+from .camera_stream import PROTOCOLS as _PROTOCOLS, manifest_bytes as _manifest_bytes, safe_stream_url  # Written once, in camera_stream (#650)
 from .credentials import decrypt
 from .processes import end_process
 from .store import connect
@@ -105,18 +106,6 @@ def _strip_addresses(text: str) -> str:
     return re.sub(r"(rtsps?|rtp|tcp|udp|https?)://\S+", r"\1://<address>", text)
 
 
-def safe_stream_url(raw: str) -> str:
-    """Validate the only supported ingest protocols and remove userinfo/query from display."""
-    parsed = urlsplit(raw.strip())
-    if parsed.scheme not in {"rtsp", "rtsps"} or not parsed.hostname:
-        raise ValueError("Only RTSP and RTSPS camera streams are supported")
-    if parsed.port is not None and not 1 <= parsed.port <= 65535:
-        raise ValueError("Invalid camera stream port")
-    if any(ch.isspace() or ch in "'\\\x00" for ch in raw):
-        raise ValueError("Camera URL must be URL-encoded and contain no whitespace or quotes")
-    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, parsed.query, ""))
-
-
 async def _stream_fault(source: str) -> str:
     """camera_offline when nothing answers at the camera's stream address, otherwise stream_error."""
     parts = urlsplit(source)
@@ -168,15 +157,6 @@ def _continuous_args(executable: str, audio: bool, output_dir: Path, list_path: 
         "-segment_list", str(list_path), "-segment_list_type", "csv", "-strftime", "1",
         str(output_dir / "segment-%Y%m%dT%H%M%SZ.mp4"),
     ]
-
-
-def _manifest_bytes(source: str) -> bytes:
-    # Feed the source URL to FFmpeg over stdin so camera credentials never appear in argv.
-    # RTSP options belong to the nested file opened by the concat demuxer.
-    return f"ffconcat version 1.0\nfile {source}\noption rtsp_transport tcp\noption rw_timeout 15000000\n".encode("utf-8")
-
-
-_PROTOCOLS = "concat,pipe,rtsp,rtsps,tcp,udp,rtp,tls,crypto"
 
 
 def audio_recording_args(enabled: bool) -> list[str]:
