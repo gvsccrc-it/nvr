@@ -42,6 +42,7 @@ from zoneinfo import ZoneInfo
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from . import disk_room
 from .credentials import ensure_key, key_path
 from .footage_chain import file_sha256
 from .incidents import sync_incident
@@ -359,40 +360,28 @@ def create_backup(kind: str, *, run_id: str | None = None, database: Path | None
 SPACE_MARGIN = 64 << 20  # Left free on each disk after a backup, so that making one never fills a disk the NVR is writing to
 
 
-def _database_bytes(database: Path) -> int:
-    """The most the snapshot can take: the database file and its write-ahead log."""
-    return sum(item.stat().st_size for item in (database, database.with_name(database.name + "-wal")) if item.exists())
+_database_bytes = disk_room.database_bytes  # The most the snapshot can take: the database file and its write-ahead log
+_megabytes = disk_room.megabytes
 
 
 def _check_space(database: Path, target_dir: Path) -> None:
-    """Refuse up front, saying how much room is needed where, rather than fail half way with "No space left on device" (#328)."""
+    """Refuse up front, saying how much room is needed where, rather than fail half way with "No space left on device" (#328). Beyond the
+    backup itself each disk keeps its reserve (5% of it, at least 256 MB, never less than ``SPACE_MARGIN``; ``app.disk_room``), so that a
+    backup never takes the disk the database is on past the point where SQLite fails every write (#634)."""
     snapshot = _database_bytes(database)
     archive = snapshot + (key_path().stat().st_size if key_path().exists() else 0)
     archive += archive // CHUNK_BYTES * 32 + (64 << 10)  # Encryption adds a few bytes a chunk, the archive a header per file
     staging, destination_folder = database.parent, target_dir
     same_disk = os.stat(staging).st_dev == os.stat(destination_folder).st_dev
-    needs = [(staging, snapshot + archive + SPACE_MARGIN)] if same_disk else [(staging, snapshot + SPACE_MARGIN), (destination_folder, archive + SPACE_MARGIN)]
-    for folder, needed in needs:
-        disk = shutil.disk_usage(folder)
-        needed += _reserve(disk.total)
-        if disk.free < needed:
-            message = (f"Not enough free space for a backup: it needs about {_megabytes(needed)} free in {folder}, and there is {_megabytes(disk.free)} "
-                       f"(the backup itself, and {_megabytes(_reserve(disk.total) + SPACE_MARGIN)} left free after it so the disk never fills). "
+    writes = [(staging, snapshot + archive)] if same_disk else [(staging, snapshot), (destination_folder, archive)]
+    for folder, size in writes:
+        missing = disk_room.short(folder, size, least=SPACE_MARGIN)
+        if missing is not None:
+            message = (f"Not enough free space for a backup: it needs about {_megabytes(missing.needed)} free in {folder}, and there is {_megabytes(missing.free)} "
+                       f"(the backup itself, and {_megabytes(missing.kept)} left free after it so the disk never fills). "
                        "Free some space on that disk, or send backups to another disk (NVR_BACKUP_PATH). Nothing was written.")
             logger.error("%s", message)
             raise BackupError(message)
-
-
-def _reserve(total: int) -> int:
-    """Beyond ``SPACE_MARGIN``: the rest of the disk's reserve (5% of it, at least 256 MB, ``app.data_disk.reserve``), so that a backup never
-    takes the disk the database is on past the point where SQLite fails every write (#634)."""
-    from . import data_disk
-
-    return max(0, data_disk.reserve(int(total)) - SPACE_MARGIN)
-
-
-def _megabytes(value: int) -> str:
-    return f"{value / (1 << 30):.1f} GB" if value >= 1 << 30 else f"{max(1, value >> 20)} MB"
 
 
 FAILOVER_KEEP = 2  # A standby's sync makes one of these every few minutes; only the newest are any use
@@ -627,10 +616,10 @@ def restore(archive: Path, *, force: bool = False, standby: bool = False) -> dic
     if not force and _installation_running(database):
         raise BackupError("The NVR appears to be running. Stop it before restoring, or pass --force if it is stopped")
     database.parent.mkdir(parents=True, exist_ok=True)
-    needed = archive.stat().st_size + SPACE_MARGIN  # The database unpacked from it is no larger than the backup
-    free = shutil.disk_usage(database.parent).free
-    if free < needed:
-        raise BackupError(f"Not enough free space to restore: it needs about {_megabytes(needed)} free in {database.parent}, and there is {_megabytes(free)}. "
+    # The database unpacked from it is no larger than the backup. A recovery keeps the small margin, not the reserve: a nearly full disk must not stop it
+    missing = disk_room.short(database.parent, archive.stat().st_size, least=SPACE_MARGIN, reserve=False)
+    if missing is not None:
+        raise BackupError(f"Not enough free space to restore: it needs about {_megabytes(missing.needed)} free in {database.parent}, and there is {_megabytes(missing.free)}. "
                           "Free some space on that disk and try again. Nothing was changed.")
     with _work_folder(".restore-", database.parent) as work_dir:
         manifest = _unpack_checked(archive, secret, work_dir)
@@ -702,10 +691,9 @@ def verify(archive: Path) -> dict[str, object]:
         raise BackupError(f"There is no backup at {archive}")
     work_parent = database_path().parent
     work_parent.mkdir(parents=True, exist_ok=True)
-    needed = archive.stat().st_size + SPACE_MARGIN
-    free = shutil.disk_usage(work_parent).free
-    if free < needed:
-        raise BackupError(f"Not enough free space to check the backup: it needs about {_megabytes(needed)} free in {work_parent}, and there is {_megabytes(free)}.")
+    missing = disk_room.short(work_parent, archive.stat().st_size, least=SPACE_MARGIN, reserve=False)
+    if missing is not None:
+        raise BackupError(f"Not enough free space to check the backup: it needs about {_megabytes(missing.needed)} free in {work_parent}, and there is {_megabytes(missing.free)}.")
     with _work_folder(".verify-", work_parent) as work_dir:
         manifest = _unpack_checked(archive, secret, work_dir)
         check = sqlite3.connect(f"file:{work_dir / 'nvr.sqlite3'}?mode=ro", uri=True)
