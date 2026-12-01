@@ -48,11 +48,11 @@ def totp_step(now: datetime | None = None) -> int:
 def matching_totp_step(secret: bytes, code: str, last_step: int, now: datetime | None = None) -> int | None:
     """The time step ``code`` is valid for, if it is one not used before; None otherwise."""
     code = "".join(code.split())
-    if len(code) != TOTP_DIGITS or not code.isdigit():
+    if len(code) != TOTP_DIGITS or not (code.isascii() and code.isdigit()):  # isdigit alone accepts digits of other scripts (#689)
         return None
     current = totp_step(now)
     for step in range(current - TOTP_WINDOW, current + TOTP_WINDOW + 1):
-        if step > last_step and hmac.compare_digest(totp_code(secret, step), code):
+        if step > last_step and hmac.compare_digest(totp_code(secret, step).encode("ascii"), code.encode("ascii")):
             return step
     return None
 
