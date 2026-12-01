@@ -48,7 +48,8 @@ def knows(db: sqlite3.Connection, sent: tuple[str, ...], account: str) -> bool:
         issued, _, mac = rest.partition(".")
         if user_id != str(user["id"]) or not issued.isdigit() or not 0 <= now - int(issued) <= DAYS * 86400:
             continue
-        if hmac.compare_digest(mac, _mac(int(user["id"]), int(issued), user["password_hash"])):
+        # As bytes: comparing text raises on a cookie that holds a character outside ASCII (#689)
+        if hmac.compare_digest(mac.encode("utf-8", "surrogatepass"), _mac(int(user["id"]), int(issued), user["password_hash"]).encode("ascii")):
             return True
     return False
 

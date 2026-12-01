@@ -99,7 +99,8 @@ def _client_data(response: dict[str, Any], expected_type: str, challenge: bytes,
         raise WebAuthnError("The passkey response is malformed") from exc
     if not isinstance(data, dict) or data.get("type") != expected_type:
         raise WebAuthnError("The passkey response is for something else")
-    if not secrets.compare_digest(str(data.get("challenge", "")), b64url(challenge)):
+    # As bytes: comparing text raises on a challenge that holds a character outside ASCII (#689)
+    if not secrets.compare_digest(str(data.get("challenge", "")).encode("utf-8", "surrogatepass"), b64url(challenge).encode("ascii")):
         raise WebAuthnError("The passkey response does not answer this request")
     if data.get("origin") != rp.origin:
         raise WebAuthnError("The passkey was made for a different web address")

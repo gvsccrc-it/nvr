@@ -82,6 +82,18 @@ class SecondFactorCase(unittest.TestCase):
 
 
 class TotpTests(SecondFactorCase):
+    def test_a_code_of_digits_from_another_script_is_a_wrong_code_like_any_other(self):
+        """#689: it was a server error. The answer must be the one a wrong code gets, so that it is counted the same."""
+        secret, _ = self.enrol_totp(self.admin)
+        other = self.browser()
+        challenge = self.sign_in(other)["challenge"]
+        wrong = other.post("/api/auth/mfa/verify", json={"challenge": challenge, "method": "totp", "code": "000000"})
+        odd = other.post("/api/auth/mfa/verify", json={"challenge": challenge, "method": "totp", "code": "\u0661\u0662\u0663\u0664\u0665\u0666"})
+        self.assertEqual((odd.status_code, odd.json()), (wrong.status_code, wrong.json()))
+        self.assertEqual(wrong.status_code, 401)
+        right = other.post("/api/auth/mfa/verify", json={"challenge": challenge, "method": "totp", "code": mfa.totp_code(secret, mfa.totp_step() + 1)})
+        self.assertEqual(right.status_code, 200, right.text)
+
     def test_enrolling_totp_then_signing_in_with_a_code(self):
         secret, codes = self.enrol_totp(self.admin)
         self.assertEqual(len(codes), 10)

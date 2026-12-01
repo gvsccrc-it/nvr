@@ -172,6 +172,13 @@ class RememberedBrowserTests(SparedCase):
         with connect() as db:
             return known_browser.knows(db, tokens, account)
 
+    def test_a_cookie_whose_last_part_is_not_ascii_is_simply_not_known(self):
+        """#689: comparing it as text raised, and the sign-in was answered with a server error."""
+        user_id, issued, _ = self.token()[0].split(".")
+        for odd in ("caf\u00e9", "\udcff", "\U0001f511"):
+            self.assertFalse(self.knows((f"{user_id}.{issued}.{odd}",)), odd)
+        self.assertTrue(self.knows(self.token()))
+
     def test_the_cookie_ends_when_the_password_changes_or_the_account_is_disabled_and_after_its_time(self):
         token = self.token()
         self.assertTrue(self.knows(token))
