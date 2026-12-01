@@ -51,8 +51,7 @@ from typing import Any
 
 import httpx
 
-from . import audit, backup, failover_link
-from .credentials import decrypt, encrypt, key_path
+from . import audit, backup, data_disk, failover_link
 from .failover_link import CertificateMismatch, pinned_transport
 from .incidents import sync_incident
 from .store import connect, database_path, has_row
@@ -706,7 +705,7 @@ class MissingFootage(Exception):
     """The standby no longer has a segment it listed (its retention removed it): it is skipped, not waited for."""
 
 
-WORK_MARGIN_BYTES = 16 << 20  # Left free beside the database after a sync's working files
+WORK_MARGIN_BYTES = 16 << 20  # Left free beside the database after a sync's working files, at the least (see apply_configuration)
 
 
 def apply_configuration(archive: Path) -> dict[str, Any]:
@@ -719,10 +718,13 @@ def apply_configuration(archive: Path) -> dict[str, Any]:
     if secret is None:
         raise SyncError("Set NVR_BACKUP_PASSPHRASE to the passphrase the primary's backups use")
     data = database_path().parent
-    needed = archive.stat().st_size + WORK_MARGIN_BYTES
-    free = shutil.disk_usage(data).free
+    disk = shutil.disk_usage(data)
+    # The data disk's reserve (5% of it, at least 256 MB), as a backup and a copy before an upgrade leave: a full data disk fails every write (#634, #682)
+    left_free = max(WORK_MARGIN_BYTES, data_disk.reserve(int(disk.total)))
+    needed, free = archive.stat().st_size + left_free, disk.free
     if free < needed:
-        raise SyncError(f"There is not enough room to copy the primary's configuration: {free // (1 << 20)} MB free where {data} is, {needed // (1 << 20)} MB needed")
+        raise SyncError(f"There is not enough room to copy the primary's configuration: {free // (1 << 20)} MB free where {data} is, {needed // (1 << 20)} MB needed "
+                        f"(the copy itself, and {left_free // (1 << 20)} MB left free so the disk never fills)")
     with tempfile.TemporaryDirectory(prefix=WORK_PREFIX, dir=data) as work:
         work_dir = Path(work)
         os.chmod(work_dir, 0o700)
