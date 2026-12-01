@@ -21,9 +21,9 @@ from app.live_hub import LiveHub, Viewer
 from app.processes import end_process
 from app.principal import Administrator, CurrentUser, current_user, requires_scope
 from app.store import connect
-from app import camera_destination, network, privacy, viewing_audit
+from app import camera_destination, camera_stream, network, privacy, viewing_audit
 from app.credentials import decrypt
-from app.recording import safe_stream_url, _manifest_bytes
+from app.camera_stream import safe_stream_url
 
 router = APIRouter()
 
@@ -270,15 +270,14 @@ def live_camera_audio(
             # FFmpeg is given the address the camera address rule checked, never a name to look up again (#474)
             target = await camera_destination.apin_url(source, allow_public=camera_destination.camera_allows_public(camera))
             process = await asyncio.create_subprocess_exec(
-                executable, "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0",
-                "-protocol_whitelist", "concat,pipe,rtsp,rtsps,tcp,udp,rtp,tls,crypto", "-i", "pipe:0",
+                executable, "-hide_banner", "-loglevel", "error", *camera_stream.input_args(),
                 "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "44100", "-b:a", "96k",
                 "-c:a", "libmp3lame", "-f", "mp3", "pipe:1",
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=child_environment()
             )
             if process.stdin is None or process.stdout is None:
                 return
-            process.stdin.write(_manifest_bytes(target))
+            process.stdin.write(camera_stream.manifest_bytes(target))
             await process.stdin.drain()
             process.stdin.close()
             while True:
@@ -327,8 +326,7 @@ async def _mjpeg_frames(camera_id: str, source: str, quality: str, zones: list |
         raise RuntimeError(str(exc)) from None
     width, fps, jpeg_quality = (640, 6, 8) if quality == "low" else (1280, 12, 5)
     args = [
-        executable, "-hide_banner", "-nostats", "-loglevel", "error", "-f", "concat", "-safe", "0",
-        "-protocol_whitelist", "concat,pipe,rtsp,rtsps,tcp,udp,rtp,tls,crypto", "-i", "pipe:0",
+        executable, "-hide_banner", "-nostats", "-loglevel", "error", *camera_stream.input_args(),
         "-map", "0:v:0", "-an", "-vf", privacy.with_mask(f"fps={fps},scale={width}:-2:force_original_aspect_ratio=decrease", zones or []),
         "-q:v", str(jpeg_quality), "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
     ]
@@ -337,7 +335,7 @@ async def _mjpeg_frames(camera_id: str, source: str, quality: str, zones: list |
     )
     if process.stdin is None or process.stdout is None:
         raise RuntimeError("Live video transcoder did not start")
-    process.stdin.write(_manifest_bytes(source))
+    process.stdin.write(camera_stream.manifest_bytes(source))
     await process.stdin.drain()
     process.stdin.close()
     buffer = bytearray()

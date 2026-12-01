@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import camera_destination, coverage
+from . import camera_destination, camera_stream, coverage
 from .credentials import decrypt
 from .onvif_client import OnvifClient, OnvifError, Recording, Services
 from .recording import recordings_path
@@ -54,7 +54,6 @@ MAX_ATTEMPTS = 6
 BACKOFF_FIRST, BACKOFF_MAX = timedelta(minutes=1), timedelta(minutes=30)
 FETCH_SLACK_SECONDS = 90
 PROBE_TIMEOUT_SECONDS = 30.0  # The most a duration probe of a fetched chunk may take
-PROTOCOLS = "concat,pipe,file,http,https,rtsp,rtsps,tcp,udp,rtp,tls,crypto"
 # Gaps the camera's own recording can fill: it was running; the NVR was not getting its video (or not running).
 OUTAGES = frozenset({"camera_offline", "stream_error", "worker_restart", "unknown"})
 STATE_WORDS = {"pending": "waiting", "running": "running", "done": "filled", "partial": "partly filled", "failed": "failed", "unsupported": "unsupported"}
@@ -293,8 +292,8 @@ async def fetch_chunk(url: str, offset: float, duration: float, target: Path, re
         raise RuntimeError("FFmpeg is unavailable")
     manifest = (f"ffconcat version 1.0\nfile {url}\n" + ("option rtsp_transport tcp\n" if url.startswith("rtsp") else "") +
                 f"inpoint {offset:.3f}\noutpoint {offset + duration:.3f}\n").encode()
-    args = [executable, "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-protocol_whitelist", PROTOCOLS, "-readrate", f"{readrate:.3f}",
-            "-i", "pipe:0", "-map", "0:v:0", "-map", "0:a?", "-c", "copy", "-t", f"{duration:.3f}", "-movflags", "+faststart", "-y", str(target)]
+    args = [executable, "-hide_banner", "-loglevel", "error", "-readrate", f"{readrate:.3f}", *camera_stream.input_args(camera_stream.REPLAY_PROTOCOLS),
+            "-map", "0:v:0", "-map", "0:a?", "-c", "copy", "-t", f"{duration:.3f}", "-movflags", "+faststart", "-y", str(target)]
     process = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL, env=child_environment())
     try:
         await asyncio.wait_for(process.communicate(manifest), timeout=duration / readrate + FETCH_SLACK_SECONDS)
