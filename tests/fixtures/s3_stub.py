@@ -109,7 +109,7 @@ class S3Stub:
                     if stub.checksums and key in stub.kept and self.headers.get("x-amz-checksum-mode", "").upper() == "ENABLED":
                         headers["x-amz-checksum-sha256"] = base64.b64encode(hashlib.sha256(b"something else").digest()).decode() if stub.wrong_checksums else stub.kept[key]
                     return self._answer(200, headers=headers, key=key)
-                data = (b"X" + stored[1:]) if stub.corrupt_gets and stored else stored
+                data = (bytes([stored[0] ^ 0xFF]) + stored[1:]) if stub.corrupt_gets and stored else stored  # Any first byte is changed: a fixed "X" left one payload in 256 as it was
                 return self._answer(200, data, key=key)
 
             do_PUT = do_GET = do_HEAD = do_DELETE = _handle
