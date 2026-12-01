@@ -31,7 +31,7 @@ from typing import Any, Callable, Iterable
 
 import numpy as np
 
-from . import privacy, queue_turns, viewing_audit
+from . import footage_range, privacy, queue_turns, viewing_audit
 from .detection import box_iou
 from .recording import recordings_path
 from .retention import acquire_playback, release_playback
@@ -383,20 +383,12 @@ def create_review(requested_by: int, camera_ids: list[str], start: datetime, end
 
 def _sources(db: sqlite3.Connection, camera_id: str, start: datetime, end: datetime) -> dict[str, Any]:
     """A camera's footage in the range exactly as an export uses it (the export's own function): the playable spans, and any privacy zones."""
-    from .exports import camera_footage
-    _, zones, spans = camera_footage(db, camera_id, start, end)
+    _, zones, spans = footage_range.camera_footage(db, camera_id, start, end)
     return {"spans": spans, "zones": zones}
 
 
 def _concat_text(spans: list[dict[str, Any]]) -> str:
-    from .exports import _ffconcat_quote, _parse_time
-    lines = ["ffconcat version 1.0\n"]
-    for span in spans:
-        segment = span["segment"]
-        lines.append(_ffconcat_quote(recording_file_path(segment["relative_path"])))
-        lines.append(f"inpoint {(span['source_start'] - _parse_time(segment['starts_at'])).total_seconds():.6f}\n")
-        lines.append(f"outpoint {(span['source_end'] - _parse_time(segment['starts_at'])).total_seconds():.6f}\n")
-    return "".join(lines)
+    return footage_range.concat_text(spans)
 
 
 def _lease(spans: list[dict[str, Any]]) -> list[Path]:
@@ -688,11 +680,10 @@ def preview_frame(review_id: str, row: sqlite3.Row, camera_id: str, at: float) -
                 raise LookupError("No footage for this camera in the review's range")
             held = _lease(plan["spans"])
         # Seek inside the one recording that holds this moment of the clip's timeline.
-        from .exports import _parse_time
         span = next((item for item in plan["spans"] if item["output_start"] <= at < item["output_end"]), None)
         if span is None:
             raise LookupError("No picture at that time")
-        offset = (span["source_start"] - _parse_time(span["segment"]["starts_at"])).total_seconds() + (at - span["output_start"])
+        offset = (span["source_start"] - footage_range.parse_time(span["segment"]["starts_at"])).total_seconds() + (at - span["output_start"])
         try:
             decoded = subprocess.run([_ffmpeg(), "-nostdin", "-hide_banner", "-loglevel", "error", "-ss", f"{offset:.3f}", "-i", str(recording_file_path(span["segment"]["relative_path"])),
                                       "-map", "0:v:0", "-frames:v", "1", "-vf", _decode_filter(plan["zones"], None), "-pix_fmt", "bgr24", "-f", "rawvideo", "pipe:1"],

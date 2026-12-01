@@ -24,7 +24,8 @@ from app.store import connect
 from app.retention import acquire_playback, release_playback
 from app import dewarp, footage_chain, viewing_audit
 from app import copies_budget, package_checks, queue_turns
-from app.exports import create_export_record, export_output_path, get_export, list_exports, request_cancel, verify_evidence_file, _job_view, MAX_EXPORT_CAMERAS, MAX_EXPORT_WINDOW, MAX_VERIFY_PACKAGE_BYTES
+from app.evidence_package import MAX_VERIFY_PACKAGE_BYTES, verify_evidence_file
+from app.exports import create_export_record, export_output_path, get_export, list_exports, request_cancel, _job_view, MAX_EXPORT_CAMERAS, MAX_EXPORT_WINDOW
 from app.audit import record as audit_record
 
 router = APIRouter()

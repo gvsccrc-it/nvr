@@ -17,7 +17,8 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from app import cases, exports, package_checks
+from app import cases, package_checks
+from app import evidence_package as evidence_check  # This file has a helper of the module's own name
 from tests.test_access_grants import GrantCase
 
 MIB = 1024 * 1024
@@ -62,7 +63,7 @@ class MemoryTests(unittest.TestCase):
 
     def test_checking_a_large_package_from_disk_takes_memory_for_a_piece_not_for_the_package(self):
         evidence_package(self.package, 96 * MIB)
-        peak, result = self.peak(lambda: exports.verify_evidence_file(self.package, "job-1"))
+        peak, result = self.peak(lambda: evidence_check.verify_evidence_file(self.package, "job-1"))
         self.assertTrue(result["checksums_valid"], result)
         self.assertEqual(result["files"][0]["size_bytes"], 96 * MIB)
         self.assertLess(peak, 12 * MIB, f"{peak // MIB} MiB held to check a 96 MiB package")
@@ -90,10 +91,10 @@ class MemoryTests(unittest.TestCase):
 
     def test_a_package_in_memory_gives_the_same_answer_as_the_same_package_on_disk(self):
         evidence_package(self.package, 2 * MIB)
-        self.assertEqual(exports.verify_evidence_bytes(self.package.read_bytes(), "job-1"), exports.verify_evidence_file(self.package, "job-1"))
+        self.assertEqual(evidence_check.verify_evidence_bytes(self.package.read_bytes(), "job-1"), evidence_check.verify_evidence_file(self.package, "job-1"))
         tampered = bytearray(self.package.read_bytes())
         tampered[-MIB] ^= 0x01
-        self.assertFalse(exports.verify_evidence_file(io.BytesIO(bytes(tampered)), "job-1")["checksums_valid"])
+        self.assertFalse(evidence_check.verify_evidence_file(io.BytesIO(bytes(tampered)), "job-1")["checksums_valid"])
 
 
 class UploadTests(GrantCase):
@@ -131,7 +132,7 @@ class UploadTests(GrantCase):
     def test_the_check_runs_off_the_web_servers_event_loop(self):
         job_id = self.completed_export()
         where: list[bool] = []
-        real = exports.verify_evidence_file
+        real = evidence_check.verify_evidence_file
 
         def watched(*args, **kwargs):
             where.append(asyncio._get_running_loop() is None)  # No event loop runs in the thread doing the check

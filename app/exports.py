@@ -3,8 +3,6 @@ from __future__ import annotations
 from app.child_env import child_environment
 
 import asyncio
-import hashlib
-import io
 import json
 import logging
 import os
@@ -16,12 +14,14 @@ import uuid
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from pathlib import Path, PurePosixPath
-from typing import IO, Any, Callable
+from pathlib import Path
+from typing import Any, Callable
 
-from . import acceleration, copies_budget, footage_chain, package_checks, privacy, queue_turns, redaction, viewing_audit
+from . import acceleration, copies_budget, footage_chain, privacy, queue_turns, redaction, viewing_audit
 from . import dewarp as dewarp_geometry
 from .display_settings import format_display_datetime
+from .footage_range import camera_footage, concat_text
+from .footage_range import ffconcat_quote as _ffconcat_quote, parse_time as _parse_time
 from .processes import end_process
 from .recording import recordings_path
 from .retention import acquire_playback, release_playback, unlink_if_unleased
@@ -45,7 +45,6 @@ MAX_EXPORT_WINDOW = timedelta(hours=24)
 MAX_EXPORT_SOURCE_BYTES = 100 * 1024**3
 MAX_EXPORT_SEGMENTS = 5000
 EXPORT_DIRECTORY = "exports"
-MAX_VERIFY_PACKAGE_BYTES = 2 * 1024**3
 MAX_EXPORT_PACKAGE_BYTES = 2 * 1024**3
 MIN_EXPORT_FREE_BYTES = 256 * 1024**2
 EXPORT_RETENTION = timedelta(days=7)  # The default; an administrator may choose 1 to 30 days (export_settings, #362)
@@ -90,105 +89,6 @@ def free_floor(directory: Path) -> int:
         return MIN_EXPORT_FREE_BYTES
     with connect() as db:
         return max(MIN_EXPORT_FREE_BYTES, headroom.effective_headroom(db, "default", capacity))
-
-
-def verify_chain_member(archive: zipfile.ZipFile, installation_key: str | None = None) -> dict[str, Any]:
-    """Check the package's signed chain extract offline, with the public key it carries.
-
-    With ``installation_key``, a chain signed by any other key is invalid: a package can carry a key of its own making."""
-    try:
-        package = package_checks.read_json(archive, "chain.json")
-        cameras = []
-        for camera in package["cameras"]:
-            if not camera.get("chain"):
-                cameras.append({"camera_id": camera.get("camera_id"), "status": "not_signed", "error": None})
-                continue
-            result = footage_chain.verify_extract(camera["chain"], camera.get("sources", []))
-            entry = {"camera_id": camera.get("camera_id"), "status": "valid" if result["valid"] else "invalid", "error": result["error"],
-                     "public_key": result["public_key"], "unsigned_segments": result["unsigned"]}
-            # A chain is signed for one camera. Another camera's valid chain placed under this camera's name proves nothing about it (#363).
-            owners = {camera["chain"].get("camera_id")} | {link.get("camera_id") for link in camera["chain"].get("links") or []}
-            if entry["status"] == "valid" and owners != {camera.get("camera_id")}:
-                entry.update(status="invalid", error="the chain under this camera belongs to another camera")
-            if installation_key is not None:
-                entry["signed_by_this_installation"] = result["public_key"] == installation_key
-                if entry["status"] == "valid" and not entry["signed_by_this_installation"]:
-                    entry.update(status="invalid", error="the chain was signed with a key that is not this installation's")
-            cameras.append(entry)
-    except (KeyError, TypeError, ValueError, AttributeError) as exc:
-        return {"valid": False, "cameras": [], "error": f"chain.json is not a valid chain: {str(exc)[:200]}"}
-    return {"valid": all(item["status"] != "invalid" for item in cameras), "cameras": cameras, "error": None}
-
-
-HASH_CHUNK = 1024 * 1024
-
-
-def member_digest(archive: zipfile.ZipFile, name: str) -> tuple[int, str]:
-    """A member's size and SHA-256, read a piece at a time: a package's video is never held whole in memory (#359)."""
-    digest, size = hashlib.sha256(), 0
-    with archive.open(name) as member:
-        while chunk := member.read(HASH_CHUNK):
-            digest.update(chunk)
-            size += len(chunk)
-    return size, digest.hexdigest()
-
-
-def verify_evidence_bytes(package: bytes, expected_export_id: str | None = None, installation_key: str | None = None) -> dict[str, Any]:
-    """``verify_evidence_file`` for a package already in memory (a small one, or a test's)."""
-    return verify_evidence_file(io.BytesIO(package), expected_export_id, installation_key)
-
-
-def read_integrity_manifest(archive: zipfile.ZipFile, budget: "package_checks.Budget | None" = None) -> tuple[list[str], dict[str, Any]]:
-    """The member names and the integrity manifest of an uploaded package, once it has passed the checks made before any file is read: no
-    path that is absolute or climbs out, no name given twice, no more uncompressed content than the limit (the ``budget``, which a case
-    package shares with its clips, #503), and one manifest of the known kind, itself not larger than a genuine one. Raises ValueError saying
-    which failed. Shared by the evidence and case package verifiers (#387)."""
-    infos = archive.infolist()
-    names = [item.filename for item in infos]
-    if len(names) != len(set(names)) or any(name.startswith("/") or ".." in Path(name).parts for name in names):
-        raise ValueError("invalid archive paths")
-    (budget or package_checks.Budget(MAX_VERIFY_PACKAGE_BYTES)).take(sum(item.file_size for item in infos))
-    if names.count("integrity.json") != 1:
-        raise ValueError("integrity manifest is missing or duplicated")
-    manifest = package_checks.read_json(archive, "integrity.json")
-    if manifest.get("algorithm") != "sha256" or not isinstance(manifest.get("files"), list):
-        raise ValueError("unsupported integrity manifest")
-    return names, manifest
-
-
-def verify_evidence_file(package: "str | os.PathLike[str] | IO[bytes]", expected_export_id: str | None = None, installation_key: str | None = None,
-                         budget: "package_checks.Budget | None" = None) -> dict[str, Any]:
-    """Verify the evidence manifest against the exact uploaded ZIP member bytes, reading the package from a file.
-
-    This deliberately does not extract files or validate that media is playable. Blocking: callers on an event loop run it in a thread.
-    """
-    try:
-        package_checks.check_directory(package)
-        with zipfile.ZipFile(package) as archive:
-            names, manifest = read_integrity_manifest(archive, budget)
-            expected = {entry["path"]: entry for entry in manifest["files"]}
-            if len(expected) != len(manifest["files"]):
-                raise ValueError("integrity manifest contains duplicate paths")
-            delivered = set(names) - {"integrity.json"}
-            if delivered != set(expected):
-                return {"checksums_valid": False, "files": [], "error": "package contents do not match the integrity manifest"}
-            if expected_export_id is not None:
-                metadata = package_checks.read_json(archive, "metadata.json")
-                if not isinstance(metadata, dict) or metadata.get("export_id") != expected_export_id or metadata.get("audit_reference") != {"resource_type": "export", "resource_id": expected_export_id}:
-                    return {"checksums_valid": False, "files": [], "error": "package identity does not match the requested export"}
-            files = []
-            valid = True
-            for name in sorted(delivered):
-                size, digest = member_digest(archive, name)
-                entry = expected[name]
-                matches = size == entry.get("size_bytes") and digest == entry.get("sha256")
-                valid = valid and matches
-                files.append({"path": name, "size_bytes": size, "sha256": digest, "matches": matches})
-            chain = verify_chain_member(archive, installation_key) if "chain.json" in delivered else None
-            return {"checksums_valid": valid, "files": files, "chain": chain,
-                    "error": None if valid else "one or more file checksums do not match"}
-    except (zipfile.BadZipFile, KeyError, TypeError, ValueError, AttributeError, json.JSONDecodeError) as exc:
-        return {"checksums_valid": False, "files": [], "error": f"invalid evidence package: {str(exc)[:200]}"}
 
 
 def _camera_video_filename(name: str, camera_id: str, index: int) -> str:
@@ -366,70 +266,7 @@ def _interval_metadata(start: datetime, end: datetime, segments: list[dict[str, 
     return actual, missing
 
 
-SEAM_TOLERANCE = timedelta(seconds=2)
 CLIP_PADDING_SECONDS = 0.5
-
-
-def _contiguous_segments(segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Segments as they follow each other in time.
-
-    The recorder cuts one run of the camera into back-to-back files, but names each file after the whole second it was opened, while a file's length comes from
-    its own timestamps. Neighbouring files then disagree by up to a second: read literally, the next file starts "before" the last ended, and the export skips that much
-    real footage. A file of the same run, named by the whole second, that starts up to a couple of seconds before the last one ended is placed end to end instead. A gap is left as it is (it is reported
-    as a gap, and the last frame is held), and so is a file from another run (the recorder reconnected): its times are its own.
-    """
-    placed: list[dict[str, Any]] = []
-    for segment in sorted(segments, key=lambda item: (_parse_time(item["starts_at"]), int(item["id"]))):
-        item = dict(segment)
-        previous = placed[-1] if placed else None
-        if previous is not None and PurePosixPath(previous["relative_path"]).parent == PurePosixPath(item["relative_path"]).parent:
-            starts, ends, previous_end = _parse_time(item["starts_at"]), _parse_time(item["ends_at"]), _parse_time(previous["ends_at"])
-            if starts.microsecond == 0 and timedelta(0) < previous_end - starts <= SEAM_TOLERANCE:  # The recorder's names are whole seconds; any other start is a time someone chose
-                item["starts_at"], item["ends_at"] = previous_end.isoformat(), (previous_end + (ends - starts)).isoformat()
-        placed.append(item)
-    return placed
-
-
-def camera_footage(db: sqlite3.Connection, camera_id: str, start: datetime, end: datetime) -> tuple[list[dict[str, Any]], list[dict[str, float]], list[dict[str, Any]]]:
-    """One camera's footage in a range: its recorded files placed as they follow each other, the privacy zones to draw, and the spans to play.
-
-    The one place this is worked out. An export and a redaction review of the same range must agree on it to the microsecond, because the
-    review's boxes are keyed to this timeline; when the review worked its own out without placing files end to end, the two disagreed at
-    every join between files and the export was refused as if the footage had changed (#645)."""
-    segments = _contiguous_segments([dict(item) for item in db.execute(
-        "SELECT id,relative_path,starts_at,ends_at,size_bytes,tier_id FROM recording_segments "
-        "WHERE camera_id=? AND starts_at<? AND ends_at>? AND unavailable_at IS NULL ORDER BY starts_at",
-        (camera_id, end.isoformat(), start.isoformat()),
-    ).fetchall()])
-    # Privacy masks: burn in the mask over the whole camera if any of its footage needs it.
-    zones: list[dict[str, float]] = []
-    for segment in segments:
-        zones = zones or privacy.server_zones(db, camera_id, _parse_time(segment["starts_at"]))
-    return segments, zones, _unique_output_spans(start, end, segments)
-
-
-def _unique_output_spans(start: datetime, end: datetime, segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Trim, order, and de-duplicate indexed source intervals for one camera."""
-    cursor = start
-    output_cursor = 0.0
-    spans: list[dict[str, Any]] = []
-    for segment in sorted(segments, key=lambda item: (_parse_time(item["starts_at"]), int(item["id"]))):
-        source_start = max(start, cursor, _parse_time(segment["starts_at"]))
-        source_end = min(end, _parse_time(segment["ends_at"]))
-        if source_end <= source_start:
-            continue
-        duration = (source_end - source_start).total_seconds()
-        spans.append({
-            "segment": segment,
-            "source_start": source_start,
-            "source_end": source_end,
-            "output_start": output_cursor,
-            "output_end": output_cursor + duration,
-            "gap_before": source_start > cursor,
-        })
-        cursor = source_end
-        output_cursor += duration
-    return spans
 
 
 def _union_intervals(cameras: list[dict[str, Any]], start: datetime, end: datetime) -> list[dict[str, Any]]:
@@ -765,22 +602,6 @@ def _overlay_name(camera_name: str) -> str:
     if len(safe) > MAX_OVERLAY_NAME_CHARACTERS:
         safe = safe[:MAX_OVERLAY_NAME_CHARACTERS - 1].rstrip() + "…"
     return safe
-
-
-def _parse_time(value: str) -> datetime:
-    result = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if result.tzinfo is None:
-        return result.replace(tzinfo=timezone.utc)
-    return result.astimezone(timezone.utc)
-
-
-def _ffconcat_quote(path: Path) -> str:
-    # ffconcat uses a small quoting language, not shell quoting. Newlines are
-    # excluded because segment paths are validated relative paths in storage.
-    rendered = path.as_posix()
-    if "\n" in rendered or "\r" in rendered:
-        raise ValueError("Recording path contains an invalid line break")
-    return "file '" + rendered.replace("'", "'\\''") + "'\n"
 
 
 def _job_view(row: sqlite3.Row, *, manifest: bool = True) -> dict[str, Any]:
@@ -1341,14 +1162,7 @@ class ExportManager:
             # A redacted clip is first rendered under another name and then re-encoded blurred; only the blurred one is ever packaged.
             render_path = work_dir / f"unredacted-{video_file}" if redaction_review_id else clip_path
             subtitle_path = work_dir / f"camera-{camera['index']}.srt"
-            lines = ["ffconcat version 1.0\n"]
-            for span in spans:
-                segment = span["segment"]
-                segment_start = _parse_time(segment["starts_at"])
-                lines.append(_ffconcat_quote(recording_file_path(segment["relative_path"])))
-                lines.append(f"inpoint {(span['source_start'] - segment_start).total_seconds():.6f}\n")
-                lines.append(f"outpoint {(span['source_end'] - segment_start).total_seconds():.6f}\n")
-            manifest.write_text("".join(lines), encoding="utf-8")
+            manifest.write_text(concat_text(spans), encoding="utf-8")
             first_overlay_samples = _write_source_time_subtitles(subtitle_path, camera["name"], spans, display_settings)
             chain = privacy.with_mask(f"fps=15,scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,{_subtitle_filter_path(subtitle_path, 1280, 720)}", camera["privacy_zones"])
             camera_dewarp = dewarp_plan.get(camera["camera_id"])
