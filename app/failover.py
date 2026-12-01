@@ -183,7 +183,8 @@ def _with_nonce(message: bytes, nonce: str) -> bytes:
 
 def _problem(expected: str, signature: str | None, timestamp: str | None, now: float | None) -> str | None:
     """None when ``signature`` is ``expected`` and fresh; otherwise "signature" or, for a signature that is right but out of time, "clock:<seconds>"."""
-    if not signature or not signature.startswith("sha256=") or not hmac.compare_digest(signature, expected):
+    # As bytes: comparing text raises on a signature that holds a character outside ASCII, and a header can (#681; #371 for inbound events)
+    if not signature or not signature.startswith("sha256=") or not hmac.compare_digest(signature.encode("utf-8", "surrogatepass"), expected.encode("ascii")):
         return "signature"
     difference = (time.time() if now is None else now) - int(timestamp or 0)
     return f"clock:{round(difference)}" if abs(difference) > SIGNATURE_WINDOW_SECONDS else None
