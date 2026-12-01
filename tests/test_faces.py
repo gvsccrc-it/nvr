@@ -98,7 +98,7 @@ class FindAndAddTests(Case):
         self.assertEqual(base64.b64decode(picture)[:2], b"\xff\xd8")
 
     def test_a_face_chosen_by_point_becomes_an_entry_with_its_numbers_and_a_picture(self):
-        response = self.add(expires_at="2026-12-01T00:00:00+00:00")
+        response = self.add(expires_at=(datetime.now(timezone.utc) + timedelta(days=30)).isoformat())  # From today, not a written date: one in the test stopped being in the future on 1 December 2026
         self.assertEqual(response.status_code, 201, response.text)
         entry = response.json()
         self.assertEqual((entry["name"], entry["reason"], entry["embeddings"], entry["has_picture"], entry["created_by"], entry["expired"], entry["enabled"]),
