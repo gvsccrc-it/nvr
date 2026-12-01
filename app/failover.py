@@ -51,8 +51,8 @@ from typing import Any
 
 import httpx
 
-from . import backup, data_disk
-from .credentials import decrypt, key_path
+from . import audit, backup, data_disk, failover_link
+from .credentials import decrypt, encrypt, key_path
 from .failover_link import CertificateMismatch, pinned_transport
 from .incidents import sync_incident
 from .store import connect, database_path, has_row
@@ -399,6 +399,80 @@ def check_peer_url(url: str, allow_private: bool) -> str:
         return validate_target_url(url, allow_private).rstrip("/")
     except ValueError as exc:
         raise ValueError(str(exc).replace("Webhook", "Peer").replace("webhook", "peer")) from None
+
+
+class SettingsRefused(Exception):
+    """A change to the failover settings that is not allowed; ``status`` is 422 for what was entered and 409 for what this NVR is doing now."""
+
+    def __init__(self, status: int, detail: str) -> None:
+        super().__init__(detail)
+        self.status, self.detail = status, detail
+
+
+def change_settings(user_id: int, *, role: str, peer_url: str | None = None, secret: str | None = None, allow_private: bool = False,
+                    peer_fingerprint: str | None = None, allow_unencrypted: bool = False, silence_seconds: int, lease_seconds: int,
+                    sync_seconds: int) -> None:
+    """Save the failover settings an administrator entered, or raise ``SettingsRefused`` and change nothing.
+
+    Every rule for a change of role, address and link is here (#684): the other NVR's address is checked, an https:// pair pins its
+    certificate and a plain one needs "Allow an unencrypted link" (#502), a pair saved before those rules keeps working while its address
+    stays the same, the first secret is required, and a standby is not changed while it records in the primary's place. A new standby
+    starts its watch; leaving standby clears the takeover marks. Written with its audit row in one transaction. The numbers' ranges are the
+    caller's to check."""
+    peer, fingerprint = None, None
+    if role != "off":
+        if not peer_url:
+            raise SettingsRefused(422, "Enter the address of the other NVR")
+        try:
+            peer = check_peer_url(peer_url, allow_private)
+            fingerprint = failover_link.normalize_fingerprint(peer_fingerprint) if (peer_fingerprint or "").strip() else None
+        except ValueError as exc:
+            raise SettingsRefused(422, str(exc)) from None
+        if fingerprint and not peer.lower().startswith("https://"):
+            raise SettingsRefused(422, "A certificate fingerprint is for the other NVR's https:// failover link address")
+        if fingerprint and fingerprint == failover_link.certificate()[1]:
+            raise SettingsRefused(422, "That is this NVR's own fingerprint: enter the one shown on the other NVR's failover page")
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            current, state = read_settings(db), read_state(db)
+            # A pair set up before #502 keeps working as it was while its address stays the same; a new address follows the new rules.
+            legacy = current["legacy_link"] and role != "off" and peer == current["peer_url"]
+            if peer and peer.lower().startswith("http://") and not (allow_unencrypted or legacy):
+                raise SettingsRefused(422, UNENCRYPTED_OUT)
+            # Every new https:// pair pins the other NVR's certificate (the owner's decision on #502, 24 Nov): no public certificate authority
+            # is trusted for the link. A pair saved before this without one keeps working while its address stays the same.
+            kept_unpinned = current["role"] != "off" and peer == current["peer_url"] and not current["peer_fingerprint"]
+            if peer and peer.lower().startswith("https://") and not fingerprint and not kept_unpinned:
+                raise SettingsRefused(422, FINGERPRINT_REQUIRED)
+            if role != "off" and not secret and not current["has_secret"]:
+                raise SettingsRefused(422, f"Enter a failover secret of at least {MIN_SECRET_LENGTH} characters, the same on both NVRs")
+            if current["role"] == "standby" and role != "standby" and (state["takeover_active"] or db.execute("SELECT 1 FROM failover_episodes WHERE role='standby' AND state='handback'").fetchone()):
+                raise SettingsRefused(409, "This standby is recording in the primary's place or handing back: let the handback finish first")
+            db.execute("UPDATE failover_settings SET role=?,peer_url=?,allow_private=?,silence_seconds=?,lease_seconds=?,sync_seconds=?,peer_fingerprint=?,allow_unencrypted=?,legacy_link=?,"
+                       "updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE singleton_id=1",
+                       (role, peer, int(allow_private), silence_seconds, lease_seconds, sync_seconds, fingerprint, int(allow_unencrypted and role != "off"), int(bool(legacy))))
+            if secret:
+                db.execute("UPDATE failover_settings SET secret_ciphertext=? WHERE singleton_id=1", (encrypt(secret),))
+            if role == "standby" and current["role"] != "standby":
+                _set_state(db, watching_since=_stamp(), last_renewed_at=None, takeover_active=0, takeover_started_at=None, yield_until=None, last_error=None, peer_state=None)
+            elif role != "standby":
+                _set_state(db, takeover_active=0, yield_until=None)
+            audit.record(db, user_id, "failover_settings_changed", "failover", "1", role=role, peer=peer, secret_changed=bool(secret),
+                         peer_fingerprint=failover_link.display(fingerprint), allow_unencrypted=bool(allow_unencrypted and role != "off"), kept_from_upgrade=bool(legacy))
+        except BaseException:
+            db.execute("ROLLBACK")
+            raise
+        db.execute("COMMIT")
+
+
+def request_sync(user_id: int) -> None:
+    """Have this standby fetch the primary's configuration at the manager's next pass; ``SettingsRefused`` when it is not a standby."""
+    with connect() as db:
+        if read_settings(db)["role"] != "standby":
+            raise SettingsRefused(409, "Only a standby copies the primary's configuration")
+        _set_state(db, sync_requested=1)
+        audit.record(db, user_id, "failover_sync_requested", "failover", "1")
 
 
 # --- incidents and episodes -----------------------------------------------------------------------------------------------------------------------
