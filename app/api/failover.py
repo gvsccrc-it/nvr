@@ -16,7 +16,6 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app import failover, failover_link, network
 from app.audit import record
-from app.credentials import encrypt
 from app.principal import Administrator, CurrentUser
 from app.store import connect
 
@@ -73,52 +72,11 @@ def get_failover(_: Administrator) -> dict[str, Any]:
 
 @router.put("/api/admin/failover")
 def put_failover(body: FailoverInput, user: Administrator) -> dict[str, Any]:
-    peer, fingerprint = None, None
-    if body.role != "off":
-        if not body.peer_url:
-            raise HTTPException(status_code=422, detail="Enter the address of the other NVR")
-        try:
-            peer = failover.check_peer_url(body.peer_url, body.allow_private)
-            fingerprint = failover_link.normalize_fingerprint(body.peer_fingerprint) if (body.peer_fingerprint or "").strip() else None
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from None
-        if fingerprint and not peer.lower().startswith("https://"):
-            raise HTTPException(status_code=422, detail="A certificate fingerprint is for the other NVR's https:// failover link address")
-        if fingerprint and fingerprint == failover_link.certificate()[1]:
-            raise HTTPException(status_code=422, detail="That is this NVR's own fingerprint: enter the one shown on the other NVR's failover page")
+    try:
+        failover.change_settings(int(user["id"]), **body.model_dump())
+    except failover.SettingsRefused as refused:
+        raise HTTPException(status_code=refused.status, detail=refused.detail) from None
     with connect() as db:
-        db.execute("BEGIN IMMEDIATE")
-        try:
-            current, state = failover.read_settings(db), failover.read_state(db)
-            # A pair set up before #502 keeps working as it was while its address stays the same; a new address follows the new rules.
-            legacy = current["legacy_link"] and body.role != "off" and peer == current["peer_url"]
-            if peer and peer.lower().startswith("http://") and not (body.allow_unencrypted or legacy):
-                raise HTTPException(status_code=422, detail=failover.UNENCRYPTED_OUT)
-            # Every new https:// pair pins the other NVR's certificate (the owner's decision on #502, 24 Nov): no public certificate authority
-            # is trusted for the link. A pair saved before this without one keeps working while its address stays the same.
-            kept_unpinned = current["role"] != "off" and peer == current["peer_url"] and not current["peer_fingerprint"]
-            if peer and peer.lower().startswith("https://") and not fingerprint and not kept_unpinned:
-                raise HTTPException(status_code=422, detail=failover.FINGERPRINT_REQUIRED)
-            if body.role != "off" and not body.secret and not current["has_secret"]:
-                raise HTTPException(status_code=422, detail=f"Enter a failover secret of at least {failover.MIN_SECRET_LENGTH} characters, the same on both NVRs")
-            if current["role"] == "standby" and body.role != "standby" and (state["takeover_active"] or db.execute("SELECT 1 FROM failover_episodes WHERE role='standby' AND state='handback'").fetchone()):
-                raise HTTPException(status_code=409, detail="This standby is recording in the primary's place or handing back: let the handback finish first")
-            db.execute("UPDATE failover_settings SET role=?,peer_url=?,allow_private=?,silence_seconds=?,lease_seconds=?,sync_seconds=?,peer_fingerprint=?,allow_unencrypted=?,legacy_link=?,"
-                       "updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE singleton_id=1",
-                       (body.role, peer, int(body.allow_private), body.silence_seconds, body.lease_seconds, body.sync_seconds, fingerprint,
-                        int(body.allow_unencrypted and body.role != "off"), int(bool(legacy))))
-            if body.secret:
-                db.execute("UPDATE failover_settings SET secret_ciphertext=? WHERE singleton_id=1", (encrypt(body.secret),))
-            if body.role == "standby" and current["role"] != "standby":
-                failover._set_state(db, watching_since=failover._stamp(), last_renewed_at=None, takeover_active=0, takeover_started_at=None, yield_until=None, last_error=None, peer_state=None)
-            elif body.role != "standby":
-                failover._set_state(db, takeover_active=0, yield_until=None)
-            record(db, int(user["id"]), "failover_settings_changed", "failover", "1", role=body.role, peer=peer, secret_changed=bool(body.secret),
-                   peer_fingerprint=failover_link.display(fingerprint), allow_unencrypted=bool(body.allow_unencrypted and body.role != "off"), kept_from_upgrade=bool(legacy))
-        except BaseException:
-            db.execute("ROLLBACK")
-            raise
-        db.execute("COMMIT")
         return _view(db)
 
 
@@ -135,12 +93,11 @@ def replace_link_certificate(user: Administrator) -> dict[str, Any]:
 @router.post("/api/admin/failover/sync", status_code=202)
 def sync_now(user: Administrator) -> dict[str, Any]:
     """A standby fetches the primary's configuration now (at the manager's next pass)."""
-    with connect() as db:
-        if failover.read_settings(db)["role"] != "standby":
-            raise HTTPException(status_code=409, detail="Only a standby copies the primary's configuration")
-        failover._set_state(db, sync_requested=1)
-        record(db, int(user["id"]), "failover_sync_requested", "failover", "1")
-        return {"requested": True}
+    try:
+        failover.request_sync(int(user["id"]))
+    except failover.SettingsRefused as refused:
+        raise HTTPException(status_code=refused.status, detail=refused.detail) from None
+    return {"requested": True}
 
 
 @router.get("/api/failover/status")

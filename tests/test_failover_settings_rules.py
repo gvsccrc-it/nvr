@@ -120,3 +120,52 @@ class SettingsRulesTests(FailoverCase):
         self.assertEqual(self.last_audit()["secret_changed"], False)
         with connect() as db:
             self.assertEqual(failover.shared_secret(db), SECRET)  # Left out: the saved one is kept
+
+
+class ChangeSettingsTests(FailoverCase):
+    """The same rules asked of the module, with no request: what the router now only translates."""
+
+    def user(self) -> int:
+        with connect() as db:
+            return int(db.execute("SELECT id FROM users WHERE role='administrator' ORDER BY id LIMIT 1").fetchone()[0])
+
+    def test_a_refusal_carries_its_status_and_changes_nothing(self):
+        cases = (
+            (dict(role="primary"), 422, "Enter the address of the other NVR"),
+            (dict(role="primary", peer_url=HTTP, secret=SECRET), 422, failover.UNENCRYPTED_OUT),
+            (dict(role="primary", peer_url=HTTPS, secret=SECRET), 422, failover.FINGERPRINT_REQUIRED),
+            (dict(role="primary", peer_url=HTTPS, peer_fingerprint=PEER_FINGERPRINT), 422, f"Enter a failover secret of at least {failover.MIN_SECRET_LENGTH} characters, the same on both NVRs"),
+        )
+        for wanted, status, detail in cases:
+            with self.assertRaises(failover.SettingsRefused) as refused:
+                failover.change_settings(self.user(), **TIMES, **wanted)
+            self.assertEqual((refused.exception.status, refused.exception.detail), (status, detail), wanted)
+        with connect() as db:
+            self.assertEqual(failover.read_settings(db)["role"], "off")
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM audit_log WHERE action='failover_settings_changed'").fetchone()[0], 0)
+
+    def test_a_standby_recording_in_the_primarys_place_is_not_changed(self):
+        failover.change_settings(self.user(), role="standby", peer_url=HTTPS, peer_fingerprint=PEER_FINGERPRINT, secret=SECRET, **TIMES)
+        with connect() as db:
+            failover._set_state(db, takeover_active=1)
+        for role in ("off", "primary"):
+            with self.assertRaises(failover.SettingsRefused) as refused:
+                failover.change_settings(self.user(), role=role, peer_url=HTTPS, peer_fingerprint=PEER_FINGERPRINT, **TIMES)
+            self.assertEqual(refused.exception.status, 409, role)
+        failover.change_settings(self.user(), role="standby", peer_url=HTTPS, peer_fingerprint=PEER_FINGERPRINT, **{**TIMES, "sync_seconds": 120})  # Its own settings may still change
+        self.assertEqual(self.state()["takeover_active"], 1)
+
+    def test_only_a_standby_is_asked_to_sync(self):
+        with self.assertRaises(failover.SettingsRefused) as refused:
+            failover.request_sync(self.user())
+        self.assertEqual(refused.exception.status, 409)
+        failover.change_settings(self.user(), role="standby", peer_url=HTTPS, peer_fingerprint=PEER_FINGERPRINT, secret=SECRET, **TIMES)
+        failover.request_sync(self.user())
+        self.assertEqual(self.state()["sync_requested"], 1)
+
+    def test_the_router_uses_no_private_name_of_the_module(self):
+        from pathlib import Path
+
+        import app.api.failover as router
+
+        self.assertNotIn("failover._", Path(router.__file__).read_text(encoding="utf-8"))
