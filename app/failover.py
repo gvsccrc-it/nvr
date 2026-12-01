@@ -52,6 +52,7 @@ from typing import Any
 import httpx
 
 from . import audit, backup, data_disk, failover_link
+from .credentials import decrypt, encrypt, key_path
 from .failover_link import CertificateMismatch, pinned_transport
 from .incidents import sync_incident
 from .store import connect, database_path, has_row
