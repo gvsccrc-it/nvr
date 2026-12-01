@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import shutil  # noqa: F401 - tests stand in for the disk through this name; it goes with them in the next commit
 import sqlite3
 import time
 from datetime import datetime, timezone
