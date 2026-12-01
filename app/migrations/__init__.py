@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import shutil
 import sqlite3
 import time
 from datetime import datetime, timezone
@@ -280,13 +279,12 @@ SPACE_MARGIN = 64 << 20  # Left free after the copy, for the migration itself, a
 def _margin(path: Path) -> int:
     """What must stay free after the copy: the data disk's reserve (5% of it, at least 256 MB, ``app.data_disk.reserve``), so that an upgrade
     never fills the disk the database is on (#634: a full disk made every write fail with "disk I/O error")."""
-    from app import data_disk
+    from app import disk_room
 
     try:
-        total = int(shutil.disk_usage(path.parent).total)
+        return disk_room.left_free(disk_room.usage(path.parent).total, SPACE_MARGIN)
     except OSError:
         return SPACE_MARGIN
-    return max(SPACE_MARGIN, data_disk.reserve(total))
 
 
 def _copies_of(path: Path) -> list[Path]:
@@ -294,7 +292,15 @@ def _copies_of(path: Path) -> list[Path]:
 
 
 def _database_bytes(path: Path) -> int:
-    return sum(item.stat().st_size for item in (path, path.with_name(path.name + "-wal")) if item.exists())
+    from app import disk_room
+
+    return disk_room.database_bytes(path)
+
+
+def _free(path: Path) -> int:
+    from app import disk_room
+
+    return int(disk_room.usage(path.parent).free)
 
 
 def _make_room(path: Path, needed: int) -> int:
@@ -302,7 +308,7 @@ def _make_room(path: Path, needed: int) -> int:
 
     Nothing is removed when removing every older copy still would not make enough room (#634): the upgrade is refused either way, and the
     copies are what a recovery needs on a disk that has filled."""
-    free = shutil.disk_usage(path.parent).free
+    free = _free(path)
     older = _copies_of(path)
     if free < needed and free + sum(item.stat().st_size for item in older) < needed:
         return free
@@ -311,7 +317,7 @@ def _make_room(path: Path, needed: int) -> int:
         size = stale.stat().st_size
         stale.unlink(missing_ok=True)
         logger.warning("The disk is nearly full: removed the older pre-migration copy %s (%d bytes) to make room", stale.name, size)
-        free = shutil.disk_usage(path.parent).free
+        free = _free(path)
     return free
 
 
