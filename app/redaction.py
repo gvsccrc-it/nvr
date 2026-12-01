@@ -382,15 +382,10 @@ def create_review(requested_by: int, camera_ids: list[str], start: datetime, end
 
 
 def _sources(db: sqlite3.Connection, camera_id: str, start: datetime, end: datetime) -> dict[str, Any]:
-    """A camera's footage in the range as an export would use it: the playable spans, and any privacy zones."""
-    from .exports import _parse_time, _unique_output_spans
-    segments = [dict(item) for item in db.execute(
-        "SELECT id,relative_path,starts_at,ends_at,size_bytes FROM recording_segments WHERE camera_id=? AND starts_at<? AND ends_at>? AND unavailable_at IS NULL ORDER BY starts_at",
-        (camera_id, end.isoformat(), start.isoformat())).fetchall()]
-    zones: list[dict[str, float]] = []
-    for segment in segments:
-        zones = zones or privacy.server_zones(db, camera_id, _parse_time(segment["starts_at"]))
-    return {"spans": _unique_output_spans(start, end, segments), "zones": zones}
+    """A camera's footage in the range exactly as an export uses it (the export's own function): the playable spans, and any privacy zones."""
+    from .exports import camera_footage
+    _, zones, spans = camera_footage(db, camera_id, start, end)
+    return {"spans": spans, "zones": zones}
 
 
 def _concat_text(spans: list[dict[str, Any]]) -> str:

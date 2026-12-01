@@ -627,6 +627,19 @@ class ExportTests(RedactionCase):
         self.assertIn("review the range again", failed["error"])
         self.assertEqual([item.name for item in (self.root / "exports").iterdir()], [])
 
+    def test_a_review_and_its_export_agree_where_one_recorded_file_meets_the_next(self):
+        """The recorder names each file after the whole second it was opened, so the next file of a run can start "before" the last one ended.
+        An export places such a file end to end with the one before; the review read its times literally, so the two disagreed about which
+        footage the boxes belonged to and the export was refused as if the footage had changed (#645)."""
+        self.record(self.camera, faces=True, name="next.mp4", start="2026-10-20T10:00:02+00:00")  # Opened a second before clip.mp4's three seconds end
+        joined = {"start": START, "end": "2026-10-20T10:00:06+00:00"}
+        review = self.confirmed(**joined)
+        job = self.export(review["id"], **joined)
+        self.assertEqual(job["status"], "completed", job)
+        with connect() as db:
+            (starts, ends), = [(item["source_start"], item["source_end"]) for item in redaction._sources(db, self.camera, *(datetime.fromisoformat(joined[key]) for key in ("start", "end")))["spans"][1:]]
+        self.assertEqual((starts.isoformat(), ends.isoformat()), ("2026-10-20T10:00:03+00:00", "2026-10-20T10:00:06+00:00"))  # All three seconds of the second file, after the first
+
     def test_the_manifest_says_audio_is_not_redacted_and_a_used_review_is_forgotten_with_its_export(self):
         review = self.confirmed()
         archive = self.package(self.export(review["id"]))
