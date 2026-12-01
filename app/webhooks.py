@@ -19,6 +19,7 @@ from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 import httpx
 
+from . import delivery_queue
 from .credentials import decrypt, encrypt
 from .store import connect, has_row
 
@@ -385,46 +386,30 @@ def prune_deliveries(now: datetime | None = None) -> int:
     return removed
 
 
+QUEUE = delivery_queue.Queue(
+    table="webhook_deliveries", stamp=datetime.isoformat, retry_seconds=RETRY_SECONDS, max_attempts=MAX_ATTEMPTS, sending="delivering", done="delivered", done_at="delivered_at",
+    error="error_code", response_status=True, recovery_is_a_change=True,
+    extra_columns="e.target_url_ciphertext,e.signing_secret_ciphertext,e.allow_private,e.enabled AS endpoint_enabled",
+    joins="JOIN webhook_endpoints e ON e.id=d.endpoint_id",  # A delivery whose receiver was removed is never claimed
+    # One delivery at a time for each receiver, in the order they were made, so its events arrive in order and a receiver that does not
+    # answer holds up only its own (#379).
+    one_at_a_time_for="endpoint_id", order="d.created_at")  # Its history is pruned in batches by ``prune_deliveries``
+
+
 def recover_inflight() -> None:
-    with connect() as db:
-        db.execute("UPDATE webhook_deliveries SET status='queued',next_attempt_at=?,updated_at=?,error_code='process_restarted' WHERE status='delivering'", (_now(), _now()))
+    delivery_queue.recover(QUEUE, datetime.now(timezone.utc))
 
 
 def claim_due_delivery() -> dict[str, Any] | None:
-    now = _now()
-    with connect() as db:
-        if not has_row(db, "SELECT 1 FROM webhook_deliveries WHERE status='queued' AND next_attempt_at<=? LIMIT 1", (now,)):
-            return None
-        db.execute("BEGIN IMMEDIATE")
-        # One delivery at a time for each receiver, so its events arrive in order and a receiver that does not answer holds up only its own (#379).
-        row = db.execute(
-            "SELECT d.*,e.target_url_ciphertext,e.signing_secret_ciphertext,e.allow_private,e.enabled AS endpoint_enabled "
-            "FROM webhook_deliveries d JOIN webhook_endpoints e ON e.id=d.endpoint_id "
-            "WHERE d.status='queued' AND d.next_attempt_at<=? "
-            "AND NOT EXISTS (SELECT 1 FROM webhook_deliveries busy WHERE busy.endpoint_id=d.endpoint_id AND busy.status='delivering') "
-            "ORDER BY d.created_at LIMIT 1",
-            (now,),
-        ).fetchone()
-        if row is None:
-            return None
-        attempt = int(row["attempt_count"]) + 1
-        db.execute("UPDATE webhook_deliveries SET status='delivering',attempt_count=?,updated_at=? WHERE id=?", (attempt, now, row["id"]))
-        return {**dict(row), "attempt_count": attempt}
+    return delivery_queue.claim(QUEUE, datetime.now(timezone.utc))
 
 
 def finish_delivery(delivery_id: str, attempt: int, *, response_status: int | None = None, error_code: str | None = None, retryable: bool = False) -> None:
     now = datetime.now(timezone.utc)
     if response_status is not None and 200 <= response_status < 300:
-        with connect() as db:
-            db.execute("UPDATE webhook_deliveries SET status='delivered',response_status=?,error_code=NULL,updated_at=?,delivered_at=? WHERE id=?", (response_status, now.isoformat(), now.isoformat(), delivery_id))
-        return
-    may_retry = retryable and attempt < MAX_ATTEMPTS
-    next_time = (now + timedelta(seconds=RETRY_SECONDS[min(attempt - 1, len(RETRY_SECONDS) - 1)])).isoformat()
-    with connect() as db:
-        db.execute(
-            "UPDATE webhook_deliveries SET status=?,response_status=?,error_code=?,updated_at=?,next_attempt_at=? WHERE id=?",
-            ("queued" if may_retry else "failed", response_status, error_code or "delivery_failed", now.isoformat(), next_time, delivery_id),
-        )
+        delivery_queue.succeeded(QUEUE, delivery_id, now, response_status=response_status)
+    else:
+        delivery_queue.failed(QUEUE, delivery_id, attempt, error_code or "delivery_failed", now, retryable=retryable, response_status=response_status)
 
 
 DELIVERY_WORKERS = 4  # Receivers are delivered to side by side; each receiver still gets one delivery at a time
