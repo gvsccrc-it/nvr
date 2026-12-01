@@ -138,17 +138,24 @@ class Housekeeper:
         self._failures: dict[str, tuple[str, float]] = {}  # Chore -> (kind of failure, when it was last said)
 
     async def start(self) -> None:
+        """Start the passes. Returns at once, without giving way to anything else on the loop: whoever starts the recorder goes on to its
+        next step exactly as before (the passes used to be tasks the recording manager created and did not wait for)."""
         self.stopping = False
+        self.tasks = [asyncio.create_task(self._begin(), name="housekeeping")]
+
+    async def _begin(self) -> None:
         await asyncio.to_thread(_forget_all)  # A new recorder knows nothing of the last one's failures; each chore says its own again
-        self.tasks = [asyncio.create_task(self._run(item), name=f"housekeeping-{item.name.replace(' ', '-')}") for item in self.passes]
+        if not self.stopping:
+            self.tasks += [asyncio.create_task(self._run(item), name=f"housekeeping-{item.name.replace(' ', '-')}") for item in self.passes]
 
     async def stop(self) -> None:
         self.stopping = True
-        for task in self.tasks:
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(*self.tasks, return_exceptions=True)
-        self.tasks = []
+        while self.tasks:  # The first task adds the passes' tasks; whatever is there by now is ended
+            tasks, self.tasks = self.tasks, []
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _run(self, item: Pass) -> None:
         first = True

@@ -140,6 +140,29 @@ class RunnerTests(Case):
             asyncio.run(start_and_run())
         self.assertEqual([statement for statement in seen if statement.lstrip().upper().startswith(("BEGIN", "INSERT", "UPDATE", "DELETE"))], [])
 
+    def test_starting_does_not_give_way_to_anything_else_on_the_loop(self):
+        """The recording manager starts the housekeeper in the middle of its own start-up. Waiting there let the camera schedule loop run a
+        pass first, which one coverage test noticed (the restart gap it had just marked was no longer the newest thing)."""
+        order: list[str] = []
+
+        async def other():
+            order.append("another task ran")
+
+        async def go():
+            keeper = housekeeping.Housekeeper((housekeeping.Pass("quiet", 30, (housekeeping.Chore("quiet", lambda: order.append("chore")),)),))
+            asyncio.get_running_loop().create_task(other())
+            await keeper.start()
+            order.append("start returned")
+            for _ in range(200):
+                if "chore" in order:
+                    break
+                await asyncio.sleep(0.01)
+            await keeper.stop()
+
+        asyncio.run(go())
+        self.assertEqual(order[0], "start returned")
+        self.assertIn("chore", order)  # And the passes do start
+
     def test_a_new_recorder_forgets_the_last_ones_failures_and_an_old_row_is_not_shown(self):
         with connect() as db:
             db.execute("INSERT INTO housekeeping_failures(name,failing_since,last_failed_at,kind) VALUES('stale','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z','OSError')")
