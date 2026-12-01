@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import sqlite3
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -25,7 +26,7 @@ import httpx
 
 from . import access, coverage, delivery_queue, rule_actions, search, track_privacy
 from .credentials import decrypt, encrypt
-from .store import connect
+from .store import connect, has_row
 from .webhooks import pin_target_url, validate_target_url
 from app.clock import now as _now, parse as _parse
 
@@ -491,7 +492,6 @@ def generate_due(now: datetime | None = None) -> list[str]:
                         continue
                     digest_id = store(db, fresh, start, end, composed, now=now)
                     db.execute("UPDATE digest_schedules SET last_period_end=? WHERE id=?", (_iso(end), schedule["id"]))
-                    db.execute("DELETE FROM digests WHERE created_at<?", (_iso(now - KEEP_DIGESTS),))
                 except BaseException:
                     db.execute("ROLLBACK")
                     raise
@@ -578,6 +578,25 @@ def deliveries(schedule_id: str, limit: int = 100) -> list[dict[str, Any]]:
                                       "created_at", "updated_at", "delivered_at")} for row in rows]
 
 
+PRUNE_EVERY_SECONDS = 3600.0
+_pruned_at = float("-inf")
+
+
+def prune_old(now: datetime | None = None, *, force: bool = False) -> int:
+    """Remove digests older than ``KEEP_DIGESTS`` (their deliveries go with them), at most once an hour, and only when there are any (an
+    idle pass takes no write lock, #280). They used to go only when a new digest was stored, so with digests switched off the old ones
+    stayed (#649)."""
+    global _pruned_at
+    if not force and time.monotonic() - _pruned_at < PRUNE_EVERY_SECONDS:
+        return 0
+    _pruned_at = time.monotonic()
+    old = (_iso((now or _now()) - KEEP_DIGESTS),)
+    with connect() as db:
+        if not has_row(db, "SELECT 1 FROM digests WHERE created_at<? LIMIT 1", old):
+            return 0
+        return db.execute("DELETE FROM digests WHERE created_at<?", old).rowcount
+
+
 async def deliver_one() -> bool:
     delivery = await asyncio.to_thread(_claim)
     if delivery is None:
@@ -619,6 +638,7 @@ class DigestManager:
         while True:
             try:
                 await asyncio.to_thread(generate_due)
+                await asyncio.to_thread(prune_old)
                 while await deliver_one():
                     pass
             except asyncio.CancelledError:
