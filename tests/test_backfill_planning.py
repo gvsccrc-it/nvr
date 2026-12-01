@@ -136,10 +136,10 @@ class PruneTests(PlanningCase):
         self.assertFalse([statement for statement in seen if statement.lstrip().upper().startswith(("DELETE", "BEGIN"))], seen)
 
     def test_the_recorders_clean_up_runs_it(self):
-        from app.recording import RecordingManager
+        from app import housekeeping
 
         with mock.patch.object(backfill, "prune_jobs", return_value=0) as pruned, mock.patch("app.talk.clear_old_recordings"):
-            RecordingManager._prune_viewing_audit()
+            housekeeping.prune_logs()
         pruned.assert_called_once()
 
 

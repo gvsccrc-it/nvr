@@ -28,9 +28,9 @@ from .motion import MotionClipAssembler
 from .onvif_events import CameraMotionEvent, subscribe_and_pull
 from .server_motion import FRAME_HEIGHT, FRAME_WIDTH, FrameMotionDetector
 from .scheduling import effective_policy
-from . import camera_destination, camera_health, coverage, metrics, security_log, tamper, viewing_audit
+from . import camera_destination, camera_health, coverage, housekeeping, metrics, tamper, viewing_audit
 from .health import recording_health
-from .incidents import sync_incident, sync_storage_incidents
+from .incidents import sync_incident
 
 RECONNECT_MAX_SECONDS = 30
 # Cameras are started a few at a time, so a restart with many does not launch every FFmpeg, test connection and status write in one pass (#495)
@@ -371,9 +371,6 @@ def recording_inputs(db: sqlite3.Connection, camera_id: str, mode: str) -> tuple
             bool(row["motion_fallback_enabled"]), row["motion_zones_json"], row["motion_sensitivity"])
 
 
-CHORE_LOG_SECONDS = 300  # A housekeeping step that keeps failing the same way is logged this often, not every pass
-
-
 class RecordingManager:
     def __init__(self) -> None:
         self.tasks: dict[str, asyncio.Task[None]] = {}
@@ -384,13 +381,10 @@ class RecordingManager:
         # and each start one: the first of the two new recordings was then lost track of, and ran beside the second until the worker stopped.
         self._sync_locks: dict[str, asyncio.Lock] = {}
         self.scheduler_task: asyncio.Task[None] | None = None
-        self.retention_task: asyncio.Task[None] | None = None
-        self.headroom_task: asyncio.Task[None] | None = None
-        self._chore_failures: dict[str, tuple[str, float]] = {}  # Chore -> (kind of failure, when it was last logged)
+        self.housekeeping = housekeeping.Housekeeper()  # Retention, pruning, the disk watch and the rest: beside recording, not part of it (#651)
         self.tamper = tamper.TamperManager()
         self._dropped: set[str] = set()  # Segments already counted as dropped: the index is re-read every few seconds.
         self._indexed_lines: dict[Path, tuple[int, str]] = {}  # Per FFmpeg segment list: how many lines have been dealt with, and the last of them (#334)
-        self.storage_task: asyncio.Task[None] | None = None
         self.stopping = False
         self._database_warned = float("-inf")
         self._run_folders_after = ""  # Where the pass over old run folders carries on
@@ -419,9 +413,8 @@ class RecordingManager:
                 await asyncio.sleep(STARTUP_BATCH_PAUSE_SECONDS)  # A few at a time (#495)
             await self.sync_camera(row["id"])
         self.scheduler_task = asyncio.create_task(self._schedule_loop(), name="recording-schedule-supervisor")
-        self.retention_task = asyncio.create_task(self._retention_loop(), name="recording-retention-cleanup")
-        self.headroom_task = asyncio.create_task(self._headroom_loop(), name="recording-storage-headroom")
-        self.storage_task = asyncio.create_task(self._storage_loop(), name="recording-storage-health")
+        self.housekeeping.passes = housekeeping.recorder_passes(self._reconcile_run_folders)
+        await self.housekeeping.start()
         await self.tamper.start()
 
     @staticmethod
@@ -446,18 +439,7 @@ class RecordingManager:
             self.scheduler_task.cancel()
             await asyncio.gather(self.scheduler_task, return_exceptions=True)
         self.scheduler_task = None
-        if self.retention_task and not self.retention_task.done():
-            self.retention_task.cancel()
-            await asyncio.gather(self.retention_task, return_exceptions=True)
-        self.retention_task = None
-        if self.headroom_task and not self.headroom_task.done():
-            self.headroom_task.cancel()
-            await asyncio.gather(self.headroom_task, return_exceptions=True)
-        self.headroom_task = None
-        if self.storage_task and not self.storage_task.done():
-            self.storage_task.cancel()
-            await asyncio.gather(self.storage_task, return_exceptions=True)
-        self.storage_task = None
+        await self.housekeeping.stop()
         for task in list(self.tasks.values()):
             task.cancel()
         if self.tasks:
@@ -557,129 +539,26 @@ class RecordingManager:
             except asyncio.CancelledError:
                 raise
             except Exception as error:  # noqa: BLE001 - whatever one pass raises, the next still runs (#644)
-                self._chore_failed("camera schedule", error)
+                await self.housekeeping.failed("camera schedule", error)
             else:
-                self._chore_failures.pop("camera schedule", None)
+                await self.housekeeping.succeeded("camera schedule")
             await asyncio.sleep(5)
-
-    def _chore_failed(self, name: str, error: BaseException | None, detail: str = "") -> None:
-        """Log a housekeeping step's failure: at once when it starts or changes kind, then at most every ``CHORE_LOG_SECONDS`` while it lasts,
-        so a database that stays locked does not fill the log from a loop that turns every few seconds."""
-        kind = type(error).__name__ if error is not None else detail
-        last = self._chore_failures.get(name)
-        now = time.monotonic()
-        if last is not None and last[0] == kind and now - last[1] < CHORE_LOG_SECONDS:
-            return
-        self._chore_failures[name] = (kind, now)
-        log = logging.getLogger("nvr.recording")
-        if error is not None:
-            log.error("Recorder housekeeping failed: %s", name, exc_info=error)
-        else:
-            log.warning("Recorder housekeeping: %s: %s", name, detail)
-
-    async def _chore(self, name: str, work: Any) -> Any:
-        """Run one housekeeping step in a thread. Whatever it raises is logged and stays with that step: the steps after it in the pass still
-        run, and the loop is there for the next pass (#644). Before, a database or file error skipped the rest of the pass without a word, and
-        any other error ended the loop for good while the recorder went on reporting healthy."""
-        try:
-            result = await asyncio.to_thread(work)
-        except asyncio.CancelledError:
-            raise
-        except Exception as error:  # noqa: BLE001 - see above
-            self._chore_failed(name, error)
-            return None
-        self._chore_failures.pop(name, None)
-        return result
-
-    async def _headroom_loop(self) -> None:
-        """Keep each volume's free-space headroom by deleting its oldest footage, often enough that a busy site cannot fill the disk between passes."""
-        from .headroom import keep_headroom
-        while not self.stopping:
-            await self._chore("storage headroom", keep_headroom)
-            await asyncio.sleep(60)
-
-    async def _retention_loop(self) -> None:
-        from .retention import cleanup_expired_recordings
-        started = False
-        while not self.stopping:
-            removed = await self._chore("retention", cleanup_expired_recordings)
-            if isinstance(removed, dict) and removed.get("failed"):
-                self._chore_failed("retention, recordings not removed", None, f"{removed['failed']} could not be removed this pass")
-            else:
-                self._chore_failures.pop("retention, recordings not removed", None)
-            await self._chore("audit and log pruning", self._prune_viewing_audit)
-            await self._chore("old run folders", self._reconcile_run_folders)
-            await self._chore("object pictures", self._sweep_track_pictures)
-            if started:  # Not at startup: the disks are read from the second pass, five minutes in, so starting up runs no external command.
-                await self._chore("disk watch", self._watch_disks)
-            started = True
-            await asyncio.sleep(300)
-
-    @staticmethod
-    def _sweep_track_pictures() -> None:
-        """Delete the picture files of objects whose detections have expired (#512), a bounded number a step, until none is left to do now."""
-        from . import track_pictures
-
-        for _ in range(20):
-            if track_pictures.sweep()["removed"] < track_pictures.SWEEP_BATCH:
-                break
 
     def _reconcile_run_folders(self) -> None:
         """Go over the run folders no recording is using: index what an earlier recorder finished and did not index, remove the segment it
-        was writing when it was killed, and count what is on disk without a row (#484). A bounded number of folders a pass."""
+        was writing when it was killed, and count what is on disk without a row (#484). A bounded number of folders a pass. Run by the
+        housekeeper beside retention (``housekeeping.recorder_passes``); it is here because the indexing is this manager's own."""
         from . import run_folders
 
-        try:
-            with connect() as db:
-                camera_ids = [row[0] for row in db.execute("SELECT id FROM cameras")]
-            waiting = {output_dir for _, _, output_dir in self._unindexed}  # Theirs to index when the database allows (#483)
-            result, self._run_folders_after = run_folders.reconcile(self, camera_ids, set(self._active_runs) | waiting, after=self._run_folders_after)
-            for name in ("folders", "indexed", "removed_files", "removed_bytes", "unindexed_files", "unindexed_bytes"):
-                setattr(self._run_folders_round, name, getattr(self._run_folders_round, name) + getattr(result, name))
-            if not self._run_folders_after:  # Every folder has been seen: this round's count is the whole disk's
-                run_folders.record(self._run_folders_round)
-                self._run_folders_round = run_folders.Result()
-        except Exception:  # noqa: BLE001 - never stops the retention pass that shares this loop
-            logging.getLogger("nvr.recording").exception("The pass over old run folders failed")
-
-    @staticmethod
-    def _watch_disks() -> None:
-        """The retention forecast every pass, and the disks' SMART health when it is due: an incident for each failing disk or camera that will not keep its policy."""
-        from . import forecast, smart
-        try:
-            volumes = smart.volumes_to_read()
-            with connect() as db:
-                forecast.sync_incidents(db, forecast.refresh(db))  # Worked out here and kept: the scrape and the forecast pages read it (#460)
-                due = smart.due(db, volume_ids=volumes)
-            if due:
-                smart.refresh(volumes)
-        except Exception:  # noqa: BLE001 - watching the disks must never stop the retention pass that shares this loop
-            logging.getLogger("nvr.recording").exception("The disk watch failed")
-
-    @staticmethod
-    def _prune_viewing_audit() -> None:
         with connect() as db:
-            viewing_audit.close_orphans(db)  # What a crash left open, once it has gone quiet; at start alone, a full restart's own were too fresh to close
-            viewing_audit.prune(db)
-            from . import backfill  # Here: backfill imports this module
-
-            backfill.prune_jobs(db)  # Jobs about time older than the camera's oldest footage (#475)
-            security_log.prune(db)
-        from . import talk
-
-        talk.clear_old_recordings()  # Kept talk audio goes after 30 days whether or not anyone talks again (#478)
-
-    async def _storage_loop(self) -> None:
-        while not self.stopping:
-            await self._chore("storage health", self._sync_storage_health)
-            await asyncio.sleep(30)
-
-    @staticmethod
-    def _sync_storage_health() -> None:
-        from .storage import storage_status
-        status = storage_status()
-        with connect() as db:
-            sync_storage_incidents(db, status["volumes"])
+            camera_ids = [row[0] for row in db.execute("SELECT id FROM cameras")]
+        waiting = {output_dir for _, _, output_dir in self._unindexed}  # Theirs to index when the database allows (#483)
+        result, self._run_folders_after = run_folders.reconcile(self, camera_ids, set(self._active_runs) | waiting, after=self._run_folders_after)
+        for name in ("folders", "indexed", "removed_files", "removed_bytes", "unindexed_files", "unindexed_bytes"):
+            setattr(self._run_folders_round, name, getattr(self._run_folders_round, name) + getattr(result, name))
+        if not self._run_folders_after:  # Every folder has been seen: this round's count is the whole disk's
+            run_folders.record(self._run_folders_round)
+            self._run_folders_round = run_folders.Result()
 
     @staticmethod
     def _mark_restart_gaps(now: datetime | None = None) -> None:

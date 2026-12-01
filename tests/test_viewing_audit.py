@@ -140,8 +140,8 @@ class LiveSessionTests(AuditCase):
     def test_a_recorder_restart_does_not_end_the_record_of_someone_still_watching(self):
         with connect() as db:
             session = viewing_audit.begin(db, self.limited_id, self.d1, "live", "low")
-        from app.recording import RecordingManager
-        RecordingManager._prune_viewing_audit()  # The same call the recorder makes
+        from app import housekeeping
+        housekeeping.prune_logs()  # The same call the recorder makes
         with connect() as db:
             viewing_audit.close_orphans(db)  # And at its start
             viewing_audit.heartbeat(db, session)
@@ -428,8 +428,8 @@ class RetentionTests(AuditCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM recording_segments WHERE id=?", (segment,)).fetchone()[0], 1)
 
     def test_the_recorders_retention_pass_prunes_it(self):
-        from app.recording import RecordingManager
-        RecordingManager._prune_viewing_audit()
+        from app import housekeeping
+        housekeeping.prune_logs()
         self.assertEqual(self.kinds_and_ages(), ["export", "live"])
 
 

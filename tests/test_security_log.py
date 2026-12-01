@@ -115,9 +115,9 @@ class RetentionTests(SecurityLogCase):
             self.assertIn("audit_log_created_idx", plan)
 
     def test_the_recorders_retention_pass_prunes_it(self):
-        from app.recording import RecordingManager
+        from app import housekeeping
         self.write("ancient_thing", at="2020-01-01T00:00:00.000Z")
-        RecordingManager._prune_viewing_audit()
+        housekeeping.prune_logs()
         self.assertEqual(self.read(**{"from": "2019-01-01T00:00:00Z", "to": "2021-01-01T00:00:00Z"})["total"], 0)
 
 
