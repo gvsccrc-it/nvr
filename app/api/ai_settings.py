@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from app.principal import Administrator, CurrentUser
 from app.store import connect, has_row
 from app.detection import detector_availability, effective_camera_config, effective_vehicle_threshold, model_options, openvino_provider_options, validate_detector, MODEL_ID, MODEL_RUNTIME, MODEL_VERSION
-from app.api.cameras import MotionZoneRequest
+from app.camera_inventory import MotionZoneRequest
 from app.audit import record as audit_record
 
 router = APIRouter()

@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field, field_validator
 
 from app.api.ai_settings import ai_runtime_model_view, ensure_ai_settings
-from app.api.cameras import camera_view
+from app.camera_inventory import camera_view
 from app.principal import Administrator, CurrentUser, requires_scope
 from app.store import connect
 from app import footage_removal, track_privacy

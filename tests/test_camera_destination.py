@@ -309,7 +309,7 @@ class ApiTests(unittest.TestCase):
         made = self.client.post("/api/cameras/bulk-jobs", json={"cameras": [{"host": "127.0.0.1"}, {"host": "203.0.113.9"}, {"host": NAME}]})
         self.assertEqual(made.status_code, 201, made.text)
         with loopback_off(), internet(), names({NAME: ["169.254.169.254"]}), no_connections() as spies, \
-                patch("app.api.cameras.add_camera", new=AsyncMock()) as add:
+                patch("app.camera_inventory.add_camera", new=AsyncMock()) as add:
             asyncio.run(self.app.state.bulk_add.run_until_idle())
         items = self.client.get(f"/api/cameras/bulk-jobs/{made.json()['id']}").json()["items"]
         self.assertEqual([item["status"] for item in items], ["failed", "failed", "failed"])
@@ -323,7 +323,7 @@ class ApiTests(unittest.TestCase):
         # Even were an inspection to pass, the add itself is held to the rule with no permission for a public address
         with internet(), no_connections():
             with self.assertRaises(Exception) as refused:
-                from app.api.cameras import CameraCreateRequest, add_camera
+                from app.camera_inventory import CameraCreateRequest, add_camera
                 asyncio.run(add_camera(CameraCreateRequest(name="Far", camera_ip="203.0.113.9"), None))
         self.assertEqual(getattr(refused.exception, "status_code", None), 422)
 
@@ -429,7 +429,7 @@ class ApiTests(unittest.TestCase):
                 refused = self.client.put(f"/api/cameras/{camera_id}/source", json={"stream_url": new_stream})
                 self.assertEqual(refused.status_code, 422, refused.text)
                 self.assertEqual(self.row(camera_id)["public_address"], "grandfathered")
-                with patch("app.api.cameras.resolve_camera_stream", new=AsyncMock(return_value=CameraStreamSource(new_stream, None))):
+                with patch("app.camera_inventory.resolve_camera_stream", new=AsyncMock(return_value=CameraStreamSource(new_stream, None))):
                     by_address = self.client.put(f"/api/cameras/{camera_id}/source", json={"camera_ip": "203.0.113.8"})
                 self.assertEqual(by_address.status_code, 422, by_address.text)
                 saved = self.client.put(f"/api/cameras/{camera_id}/source", json={"stream_url": new_stream, "public_address": True})

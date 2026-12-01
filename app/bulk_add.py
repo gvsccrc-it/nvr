@@ -238,8 +238,7 @@ async def process(item: dict[str, Any], recorders: Any) -> None:
     A device found by discovery (``candidate_id``) is added as adding one discovered device does: its discovery record is claimed while it is
     worked on, its address and ONVIF service come from that record, its ONVIF identity is saved with it and the new camera is linked to the
     record. A device that is already a camera, or is being added by someone else, is reported for its row; the claim is let go on any failure."""
-    from app.api.cameras import CameraCreateRequest, add_camera
-    from app.api.onboarding import _claim_discovery_add, _give_up_discovery_add, _release_discovery_add
+    from app.camera_inventory import CameraCreateRequest, add_camera, claim_discovery_add, give_up_discovery_add, release_discovery_add
 
     item_id = item["id"]
     claim: dict[str, Any] | None = None
@@ -250,7 +249,7 @@ async def process(item: dict[str, Any], recorders: Any) -> None:
             raise ValueError("Provide both camera username and password, or leave both blank")
         onvif_uuid = None
         if item.get("candidate_id"):
-            candidate, token = await asyncio.to_thread(_claim_discovery_add, item["candidate_id"])
+            candidate, token = await asyncio.to_thread(claim_discovery_add, item["candidate_id"])
             claim = {"candidate_id": item["candidate_id"], "device_uuid": candidate["device_uuid"], "token": token}
             endpoint = _candidate_service(candidate["service_urls"])
             if not endpoint:
@@ -266,7 +265,7 @@ async def process(item: dict[str, Any], recorders: Any) -> None:
             report = await camera_inspect.inspect_camera(host, username, password, device_service_url=endpoint, brand="auto", verify=True)
         if not report["ok"] and not item["add_anyway"]:
             if claim:
-                await asyncio.to_thread(_release_discovery_add, claim["candidate_id"], claim["token"])
+                await asyncio.to_thread(release_discovery_add, claim["candidate_id"], claim["token"])
                 claim = None
             await asyncio.to_thread(_set, item_id, "failed", f"Not added because it needs attention: {attention_text(report)}", finished=True)
             return
@@ -288,14 +287,14 @@ async def process(item: dict[str, Any], recorders: Any) -> None:
             await asyncio.to_thread(_set, item_id, "attention", f"{camera['name']}: {attention_text(report)}", camera["id"], finished=True)
     except asyncio.CancelledError:
         if claim:  # Stopping: the item goes back in the queue after a restart, and the device must not look "already being added" until then
-            await asyncio.shield(asyncio.to_thread(_release_discovery_add, claim["candidate_id"], claim["token"]))
+            await asyncio.shield(asyncio.to_thread(release_discovery_add, claim["candidate_id"], claim["token"]))
         raise
     except Exception as exc:  # noqa: BLE001 - one camera's failure is that camera's result, never the run's
         if not isinstance(exc, (ValueError, HTTPException, ValidationError)):
             logger.exception("Adding a camera in a bulk job failed")
         if claim:
             failed_device = claim["device_uuid"] if isinstance(exc, HTTPException) and exc.status_code == 422 else None
-            await asyncio.to_thread(_give_up_discovery_add, claim["candidate_id"], claim["token"], failed_device)
+            await asyncio.to_thread(give_up_discovery_add, claim["candidate_id"], claim["token"], failed_device)
         await asyncio.to_thread(_set, item_id, "failed", _detail_of(exc), finished=True)
 
 
