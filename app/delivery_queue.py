@@ -5,13 +5,15 @@ same steps. A fix made in one copy was not made in the others (#379, #527, #353 
 only what it sends and how one attempt is made, and describes its table with a ``Queue``.
 
 The tables stay as they are, with their own column and status names (the owner's decision of 1 December 2026: no migration), so a
-``Queue`` names them. Channels move here one at a time (the email outbox, then digests), and a ``Queue`` grows a field when a channel that
-needs it moves (sending one at a time for each destination, for webhooks and rule actions).
+``Queue`` names them. Channels move here one at a time (the email outbox, digests, rule actions), and a ``Queue`` grows a field when a
+channel that needs it moves.
 
 What every caller relies on:
 
 - **An idle pass takes no write lock** (#280). ``claim`` reads for due work first, on its own, and only then begins a write transaction.
 - **A row is claimed once.** The claim marks it as being sent inside the transaction that chose it.
+- **One at a time for each destination**, where a queue names one (``one_at_a_time_for``): a row is not claimed while another for the same
+  destination is being sent, so a receiver that does not answer holds up only its own, and its deliveries arrive in order (#379, #527).
 - **Attempts are counted when a row is claimed**, so a send that kills the process still counts.
 - **Times are compared as text**, so a queue writes every time in one form: its ``stamp``."""
 from __future__ import annotations
@@ -41,6 +43,7 @@ class Queue:
     # The queue's own table is ``d`` in both.
     extra_columns: str = ""
     joins: str = ""
+    one_at_a_time_for: str | None = None  # The column that names a row's destination; a row with none there waits behind nothing
 
 
 def claim(queue: Queue, now: datetime) -> dict[str, Any] | None:
@@ -53,7 +56,9 @@ def claim(queue: Queue, now: datetime) -> dict[str, Any] | None:
             return None
         db.execute("BEGIN IMMEDIATE")
         try:
-            row = db.execute(f"SELECT {columns} FROM {queue.table} d {queue.joins} WHERE d.status='queued' AND d.next_attempt_at<=? "
+            free = (f"AND NOT EXISTS (SELECT 1 FROM {queue.table} busy WHERE busy.{queue.one_at_a_time_for}=d.{queue.one_at_a_time_for} AND busy.status='{queue.sending}') "
+                    if queue.one_at_a_time_for else "")
+            row = db.execute(f"SELECT {columns} FROM {queue.table} d {queue.joins} WHERE d.status='queued' AND d.next_attempt_at<=? {free}"
                              "ORDER BY d.next_attempt_at,d.created_at LIMIT 1", (stamp,)).fetchone()
             if row is None:  # Another claimer took it between the read and the lock
                 db.execute("COMMIT")
