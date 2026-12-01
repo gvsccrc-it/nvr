@@ -305,9 +305,9 @@ class KeptAudioTests(unittest.TestCase):
 
     def test_the_retention_pass_clears_audio_past_thirty_days_with_no_new_talk_and_keeps_the_row(self):
         from app import talk
-        from app.recording import RecordingManager
+        from app import housekeeping
 
-        RecordingManager._prune_viewing_audit()  # The recorder's regular pass: nobody has talked since
+        housekeeping.prune_logs()  # The recorder's regular pass: nobody has talked since
         self.assertEqual(self.rows(), {"old": (False, "keeper", 4.5), "recent": (True, "keeper", 4.5)})  # Who, when and how long stay
         self.assertEqual(talk.clear_old_recordings(self.now), 0)
 

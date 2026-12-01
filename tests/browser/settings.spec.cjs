@@ -43,13 +43,18 @@ test("General: a server-rendered preview, an explicit save and a guarded leave",
   const disk = page.getByRole("region", { name: "System status" }).getByTestId("data-disk");
   await expect(disk).toContainText(/The disk holding the database \(.+\) is [\d.]+% full/);
   await expect(disk.getByRole("list", { name: "The NVR's files on the data disk" })).toContainText("Database and its write-ahead log");
+  // Housekeeping (#651): nothing is said while the recorder's retention, pruning and disk checks all work.
+  await expect(page.getByRole("region", { name: "System status" }).getByTestId("housekeeping")).toHaveCount(0);
   await page.route("**/api/system/status", async route => {
     const response = await route.fetch();
     const body = await response.json();
-    await route.fulfill({ response, json: { ...body, data_disk: { ...body.data_disk, state: "warning", used_percent: 87, message: "The disk holding the database (/data) is 87% full (6.1 GB free); the limit is 90%. Free space on it soon." } } });
+    await route.fulfill({ response, json: { ...body, data_disk: { ...body.data_disk, state: "warning", used_percent: 87, message: "The disk holding the database (/data) is 87% full (6.1 GB free); the limit is 90%. Free space on it soon." }, housekeeping: { failing: [{ name: "retention", failing_since: new Date().toISOString(), last_failed_at: new Date().toISOString(), kind: "OperationalError", detail: "" }] } } });
   });
   await page.reload();
   await expect(disk.getByRole("status")).toContainText("87% full");
+  const housekeeping = page.getByRole("region", { name: "System status" }).getByTestId("housekeeping");
+  await expect(housekeeping).toContainText("The recorder's housekeeping is failing");
+  await expect(housekeeping.getByRole("list", { name: "Housekeeping steps that are failing" })).toContainText("retention: stopped by an error (OperationalError)");
   await page.unroute("**/api/system/status");
 });
 

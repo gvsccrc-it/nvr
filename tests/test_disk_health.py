@@ -537,13 +537,16 @@ class ForecastIncidentTests(ForecastCase):
         self.assertEqual((events.count("storage.failure"), events.count("storage.recovered"), len(events)), (2, 2, 4))
 
     def test_the_recorders_pass_runs_the_forecast_and_the_disk_reading_and_survives_their_failure(self):
-        from app.recording import RecordingManager
+        import asyncio
+
+        from app import housekeeping
         self.two_cameras()
         with mock.patch("app.smart.refresh", return_value={}) as refresh, mock.patch("app.forecast.forecast", wraps=forecast.forecast):
-            RecordingManager._watch_disks()
+            housekeeping.watch_disks()
         self.assertTrue(refresh.called)  # Never read: it was due.
         with mock.patch("app.forecast.forecast", side_effect=RuntimeError("broke")), self.assertLogs("nvr.recording", "ERROR"):
-            RecordingManager._watch_disks()  # Does not raise: the retention pass that shares the loop goes on.
+            # As the recorder runs it. Does not raise: the retention pass that shares the loop goes on.
+            asyncio.run(housekeeping.Housekeeper().run_chore(housekeeping.Chore("disk watch", housekeeping.watch_disks)))
 
 
 class CameraApiTests(ForecastCase):
