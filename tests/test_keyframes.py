@@ -291,7 +291,7 @@ class FfmpegTests(unittest.TestCase):
     def test_only_keyframes_are_handed_over_at_most_one_every_two_and_a_half_seconds_and_none_is_repeated(self):
         with tempfile.TemporaryDirectory() as directory:
             address = self.generated(directory, "320x240")
-            from app.recording import _manifest_bytes
+            from app.camera_stream import manifest_bytes as _manifest_bytes
             result = subprocess.run(keyframes.decoder_arguments("ffmpeg", "concat,file,pipe"), input=_manifest_bytes(address), capture_output=True,
                                     timeout=30, check=True)
         # Keyframes at 0 to 8 s: those at 0, 3 and 6 s are handed over. 320 x 240 x 3 + 54 bytes each.
