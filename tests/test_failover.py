@@ -56,6 +56,16 @@ class SigningTests(unittest.TestCase):
         self.assertFalse(failover.verify(None, "POST", "/api/inbound/failover/lease", b'{"a":1}', stamp, signature))
         del sign
 
+    def test_a_signature_of_any_characters_is_wrong_not_an_error(self):
+        """#681: text that holds a character outside ASCII cannot be compared as text; the check raised and the request was answered with a server error."""
+        path, stamp, nonce = "/api/inbound/failover/lease", str(int(time.time())), "a" * 20
+        for strange in ("sha256=\u00e9", "sha256=" + "\u00e9" * 64, "sha256=\u2603"):
+            self.assertFalse(failover.verify(SECRET, "POST", path, b"{}", stamp, strange), strange)
+            self.assertEqual(failover.request_problem(SECRET, "POST", path, b"{}", {"x-failover-timestamp": stamp, "x-failover-signature": strange}), "signature", strange)
+            with_nonce = {"x-failover-timestamp": stamp, failover.NONCE_HEADER.lower(): nonce, failover.SIGNATURE_2_HEADER.lower(): strange}
+            self.assertEqual(failover.request_problem(SECRET, "POST", path, b"{}", with_nonce), "signature", strange)
+            self.assertFalse(failover.verify_answer(SECRET, path, b"{}", "sha256=00", stamp, strange), strange)
+
 
 class FailoverCase(GrantCase):
     def setUp(self):
@@ -368,6 +378,19 @@ class PeerEndpointTests(FailoverCase):
         self.assertEqual(client.post("/api/inbound/failover/lease", content=b"{}").status_code, 429)  # And the flood is still refused
         api._failures.clear()
         self.assertEqual(self.request("POST", "/api/inbound/failover/lease", b"{}", client=client).status_code, 200)
+
+    def test_a_signature_of_strange_characters_is_refused_and_counted_like_any_wrong_one(self):
+        """#681: it was a server error, and it was not counted towards the address's refusals."""
+        from app.api import failover as api
+
+        self.configure("standby")
+        client = TestClient(self.app, base_url=LINK)
+        api._failures.clear()
+        for _ in range(api.MAX_FAILURES_PER_MINUTE):
+            headers = {**failover.sign(SECRET, "POST", "/api/inbound/failover/lease", b"{}"), "X-Failover-Signature": b"sha256=\xe9", failover.SIGNATURE_2_HEADER: b"sha256=\xe9"}  # As bytes: the test client sends text only as ASCII
+            self.assertEqual(client.post("/api/inbound/failover/lease", content=b"{}", headers=headers).status_code, 401)
+        self.assertEqual(client.post("/api/inbound/failover/lease", content=b"{}", headers=headers).status_code, 429)
+        self.assertEqual(self.request("POST", "/api/inbound/failover/lease", b"{}", client=client).status_code, 200)  # The right signature still gets through
 
     def test_the_lease_footage_and_backup_endpoints_answer_for_their_role(self):
         self.configure("standby")
