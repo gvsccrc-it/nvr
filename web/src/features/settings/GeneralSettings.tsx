@@ -34,6 +34,7 @@ interface SystemStatus {
   self_test: { passed: boolean; finished_at: string; results: { passed: boolean | null }[] } | null;
   database_size?: { bytes: number; log_bytes: number; tables: { name: string; bytes: number }[] | null; measured_at: string | null; other_bytes: number; free_bytes: number };
   data_disk?: DataDisk;
+  housekeeping?: { failing: FailingChore[] };
   acceleration: {
     setting: string;
     selected: string | null;
@@ -44,6 +45,9 @@ interface SystemStatus {
   };
   live: { viewers: number; audio_listeners: number; conversions: number; converted_viewers: number };
 }
+
+/** One of the recorder's housekeeping steps (retention, pruning, the disk watch...) whose last pass failed (#651). */
+interface FailingChore { name: string; failing_since: string; last_failed_at: string; kind: string; detail: string }
 
 interface DataDisk {
   path: string;
@@ -68,6 +72,27 @@ interface DataDisk {
 const DISK_TONE: Record<DataDisk["state"], "warn" | "bad" | undefined> = { ok: undefined, warning: "warn", critical: "bad", unknown: "warn" };
 
 /** How full the disk holding the database is, and what on it is the NVR's own, largest first (#634). */
+/**
+ * Says which housekeeping steps are failing. Nothing is shown while they all work. The server log has the detail; only the kind of
+ * failure is kept for this page, never its text, which might quote a path or an address.
+ */
+function HousekeepingStatus({ failing }: { failing: FailingChore[] }) {
+  if (!failing.length) return null;
+  return (
+    <div className="notice" data-tone="warn" role="status" data-testid="housekeeping">
+      <p>The recorder&apos;s housekeeping is failing. Recording itself is not affected, but what these steps do (removing old footage, pruning logs, watching the disks) is not being done until they work again:</p>
+      <ul className="plain-list" aria-label="Housekeeping steps that are failing">
+        {failing.map(chore => (
+          <li key={chore.name}>
+            <strong>{chore.name}</strong>: {chore.detail || `stopped by an error (${chore.kind})`}, since {formatRelative(chore.failing_since)}
+          </li>
+        ))}
+      </ul>
+      <p className="muted">The server log names the cause under &ldquo;Recorder housekeeping&rdquo;.</p>
+    </div>
+  );
+}
+
 function DataDiskStatus({ disk }: { disk: DataDisk }) {
   const tone = DISK_TONE[disk.state];
   return (
@@ -183,6 +208,7 @@ export function GeneralSettings() {
               </ul>
             ) : null}
             {system.data.data_disk ? <DataDiskStatus disk={system.data.data_disk} /> : null}
+            <HousekeepingStatus failing={system.data.housekeeping?.failing ?? []} />
             {system.data.database_size ? (
               <div data-testid="database-size">
                 <p>

@@ -94,11 +94,11 @@ class SnapshotTests(test_disk_health.ForecastCase):
         self.assertEqual(answer.json()["camera"]["id"], "fresh")
 
     def test_the_recorders_pass_keeps_it(self):
-        from app.recording import RecordingManager
+        from app import housekeeping
 
         self.footage()
         with self.free(), mock.patch("app.smart.volumes_to_read", return_value=[]), mock.patch("app.smart.due", return_value=False):
-            RecordingManager._watch_disks()
+            housekeeping.watch_disks()
         with connect() as db:
             self.assertIsNotNone(db.execute("SELECT computed_at FROM forecast_snapshot").fetchone())
 
