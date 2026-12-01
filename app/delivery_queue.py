@@ -5,8 +5,9 @@ same steps. A fix made in one copy was not made in the others (#379, #527, #353 
 only what it sends and how one attempt is made, and describes its table with a ``Queue``.
 
 The tables stay as they are, with their own column and status names (the owner's decision of 1 December 2026: no migration), so a
-``Queue`` names them. Channels move here one at a time (the email outbox, digests, rule actions, webhooks), and a ``Queue`` grows a field when a
-channel that needs it moves.
+``Queue`` names them. The email outbox, digests, rule actions and webhooks are wholly on it. Push takes its claim from here and keeps
+the rest: what a push service's answer means for the device, and what happens to a delivery a restart cut off (#523), are its own. The
+external heartbeat is one settings row with a next time, not a queue, and is not here.
 
 What every caller relies on:
 
@@ -46,6 +47,7 @@ class Queue:
     one_at_a_time_for: str | None = None  # The column that names a row's destination; a row with none there waits behind nothing
     order: str = "d.next_attempt_at,d.created_at"  # Which due row goes first
     recovery_is_a_change: bool = False  # Whether recovering a row after a restart also moves its ``updated_at``
+    has_updated_at: bool = True  # Whether the table has an ``updated_at`` for a claim to move
 
 
 def claim(queue: Queue, now: datetime) -> dict[str, Any] | None:
@@ -66,7 +68,8 @@ def claim(queue: Queue, now: datetime) -> dict[str, Any] | None:
                 db.execute("COMMIT")
                 return None
             attempt = int(row["attempt_count"]) + 1
-            db.execute(f"UPDATE {queue.table} SET status=?,attempt_count=?,updated_at=? WHERE id=?", (queue.sending, attempt, stamp, row["id"]))
+            touched, values = (",updated_at=?", (stamp,)) if queue.has_updated_at else ("", ())
+            db.execute(f"UPDATE {queue.table} SET status=?,attempt_count=?{touched} WHERE id=?", (queue.sending, attempt, *values, row["id"]))
         except BaseException:
             db.execute("ROLLBACK")
             raise

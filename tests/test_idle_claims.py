@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from datetime import datetime, timezone
 import tempfile
 import unittest
 from pathlib import Path
@@ -59,12 +60,11 @@ class IdleClaimTests(unittest.TestCase):
         self.assertEqual(prunes, [1, 0])
 
     def test_nothing_queued_takes_no_write_lock(self):
-        def claim_push():
-            with connect() as db:
-                return push._claim(db)
-
-        for name, claim in (("webhooks", webhooks.claim_due_delivery), ("heartbeat", heartbeat.claim_due_heartbeat), ("email", claim_email),
-                            ("digests", digests._claim), ("rule actions", rule_actions._claim), ("push", claim_push)):
+        """Every channel claims through the shared delivery queue (#648), so it is that one function, on each channel's table. The external
+        heartbeat is a settings row with its own claim."""
+        now = datetime.now(timezone.utc)
+        claims = [(module.__name__, lambda queue=module.QUEUE: delivery_queue.claim(queue, now)) for module in (webhooks, email_outbox, digests, rule_actions, push)]
+        for name, claim in (*claims, ("heartbeat", heartbeat.claim_due_heartbeat)):
             with self.subTest(name):
                 result, seen = self.statements(claim)
                 self.assertIsNone(result)
