@@ -1,0 +1,90 @@
+"""The queue under the ways alerts leave the NVR: claim what is due, wait longer after each failure, give up, recover after a restart, prune (#648).
+
+Webhooks, rule actions, digests, push and the NVR's own emails each keep a table of things to send, and each carried its own copy of the
+same steps. A fix made in one copy was not made in the others (#379, #527, #353 were each that). The steps are here once; a channel keeps
+only what it sends and how one attempt is made, and describes its table with a ``Queue``.
+
+The tables stay as they are, with their own column and status names (the owner's decision of 1 December 2026: no migration), so a
+``Queue`` names them. Channels move here one at a time; the email outbox is the first, and a ``Queue`` grows a field when a channel that
+needs it moves (sending one at a time for each destination, for webhooks and rule actions).
+
+What every caller relies on:
+
+- **An idle pass takes no write lock** (#280). ``claim`` reads for due work first, on its own, and only then begins a write transaction.
+- **A row is claimed once.** The claim marks it as being sent inside the transaction that chose it.
+- **Attempts are counted when a row is claimed**, so a send that kills the process still counts.
+- **Times are compared as text**, so a queue writes every time in one form: its ``stamp``."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, Callable
+
+from .store import connect, has_row
+
+
+@dataclass(frozen=True)
+class Queue:
+    """One channel's table. ``stamp`` writes a time the way the table's rows already hold it."""
+    table: str
+    stamp: Callable[[datetime], str]
+    retry_seconds: tuple[int, ...]  # The wait after the first failure, the second, ...; the last is used from then on
+    max_attempts: int
+    keep: timedelta  # How long a finished row is kept for the recent list
+    sending: str = "sending"
+    done: str = "sent"
+    failed: str = "failed"
+    done_at: str = "sent_at"  # The column a successful send's time is written to
+    error: str = "last_error"
+
+
+def claim(queue: Queue, now: datetime) -> dict[str, Any] | None:
+    """The next due row, marked as being sent, with ``attempt_count`` already counting this attempt; None when nothing is due.
+    Due rows go in the order they became due, then the order they were made."""
+    stamp = queue.stamp(now)
+    due = f"FROM {queue.table} WHERE status='queued' AND next_attempt_at<=?"
+    with connect() as db:
+        if not has_row(db, f"SELECT 1 {due} LIMIT 1", (stamp,)):
+            return None
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            row = db.execute(f"SELECT * {due} ORDER BY next_attempt_at,created_at LIMIT 1", (stamp,)).fetchone()
+            if row is None:  # Another claimer took it between the read and the lock
+                db.execute("COMMIT")
+                return None
+            attempt = int(row["attempt_count"]) + 1
+            db.execute(f"UPDATE {queue.table} SET status=?,attempt_count=?,updated_at=? WHERE id=?", (queue.sending, attempt, stamp, row["id"]))
+        except BaseException:
+            db.execute("ROLLBACK")
+            raise
+        db.execute("COMMIT")
+    return {**dict(row), "attempt_count": attempt}
+
+
+def succeeded(queue: Queue, row_id: str, now: datetime) -> None:
+    stamp = queue.stamp(now)
+    with connect() as db:
+        db.execute(f"UPDATE {queue.table} SET status=?,{queue.error}=NULL,{queue.done_at}=?,updated_at=? WHERE id=?", (queue.done, stamp, stamp, row_id))
+
+
+def failed(queue: Queue, row_id: str, attempt: int, error: str, now: datetime, *, retryable: bool) -> bool:
+    """Record a failed attempt. A failure that may pass is queued again after a wait that grows with each attempt, until ``max_attempts``;
+    any other is given up. Returns whether it will be tried again."""
+    retry = retryable and attempt < queue.max_attempts
+    wait = queue.retry_seconds[min(attempt - 1, len(queue.retry_seconds) - 1)]
+    with connect() as db:
+        db.execute(f"UPDATE {queue.table} SET status=?,{queue.error}=?,next_attempt_at=?,updated_at=? WHERE id=?",
+                   ("queued" if retry else queue.failed, error, queue.stamp(now + timedelta(seconds=wait)), queue.stamp(now), row_id))
+    return retry
+
+
+def recover(queue: Queue, now: datetime) -> None:
+    """At start: rows a stopped process left marked as being sent are due again at once. Their attempts stay counted."""
+    with connect() as db:
+        db.execute(f"UPDATE {queue.table} SET status='queued',next_attempt_at=?,{queue.error}='process_restarted' WHERE status=?", (queue.stamp(now), queue.sending))
+
+
+def prune(queue: Queue, now: datetime) -> int:
+    """Remove finished rows (sent or given up) last touched more than ``keep`` ago; returns how many."""
+    with connect() as db:
+        return db.execute(f"DELETE FROM {queue.table} WHERE status IN (?,?) AND updated_at<?", (queue.done, queue.failed, queue.stamp(now - queue.keep))).rowcount
