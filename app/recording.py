@@ -391,6 +391,9 @@ def recording_inputs(db: sqlite3.Connection, camera_id: str, mode: str) -> tuple
             bool(row["motion_fallback_enabled"]), row["motion_zones_json"], row["motion_sensitivity"])
 
 
+CHORE_LOG_SECONDS = 300  # A housekeeping step that keeps failing the same way is logged this often, not every pass
+
+
 class RecordingManager:
     def __init__(self) -> None:
         self.tasks: dict[str, asyncio.Task[None]] = {}
@@ -403,6 +406,7 @@ class RecordingManager:
         self.scheduler_task: asyncio.Task[None] | None = None
         self.retention_task: asyncio.Task[None] | None = None
         self.headroom_task: asyncio.Task[None] | None = None
+        self._chore_failures: dict[str, tuple[str, float]] = {}  # Chore -> (kind of failure, when it was last logged)
         self.tamper = tamper.TamperManager()
         self._dropped: set[str] = set()  # Segments already counted as dropped: the index is re-read every few seconds.
         self._indexed_lines: dict[Path, tuple[int, str]] = {}  # Per FFmpeg segment list: how many lines have been dealt with, and the last of them (#334)
@@ -572,37 +576,62 @@ class RecordingManager:
                     await asyncio.to_thread(self._index_leftovers)
             except asyncio.CancelledError:
                 raise
-            except sqlite3.Error:
-                pass
+            except Exception as error:  # noqa: BLE001 - whatever one pass raises, the next still runs (#644)
+                self._chore_failed("camera schedule", error)
+            else:
+                self._chore_failures.pop("camera schedule", None)
             await asyncio.sleep(5)
+
+    def _chore_failed(self, name: str, error: BaseException | None, detail: str = "") -> None:
+        """Log a housekeeping step's failure: at once when it starts or changes kind, then at most every ``CHORE_LOG_SECONDS`` while it lasts,
+        so a database that stays locked does not fill the log from a loop that turns every few seconds."""
+        kind = type(error).__name__ if error is not None else detail
+        last = self._chore_failures.get(name)
+        now = time.monotonic()
+        if last is not None and last[0] == kind and now - last[1] < CHORE_LOG_SECONDS:
+            return
+        self._chore_failures[name] = (kind, now)
+        log = logging.getLogger("nvr.recording")
+        if error is not None:
+            log.error("Recorder housekeeping failed: %s", name, exc_info=error)
+        else:
+            log.warning("Recorder housekeeping: %s: %s", name, detail)
+
+    async def _chore(self, name: str, work: Any) -> Any:
+        """Run one housekeeping step in a thread. Whatever it raises is logged and stays with that step: the steps after it in the pass still
+        run, and the loop is there for the next pass (#644). Before, a database or file error skipped the rest of the pass without a word, and
+        any other error ended the loop for good while the recorder went on reporting healthy."""
+        try:
+            result = await asyncio.to_thread(work)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001 - see above
+            self._chore_failed(name, error)
+            return None
+        self._chore_failures.pop(name, None)
+        return result
 
     async def _headroom_loop(self) -> None:
         """Keep each volume's free-space headroom by deleting its oldest footage, often enough that a busy site cannot fill the disk between passes."""
         from .headroom import keep_headroom
         while not self.stopping:
-            try:
-                await asyncio.to_thread(keep_headroom)
-            except asyncio.CancelledError:
-                raise
-            except (OSError, sqlite3.Error):
-                pass
+            await self._chore("storage headroom", keep_headroom)
             await asyncio.sleep(60)
 
     async def _retention_loop(self) -> None:
         from .retention import cleanup_expired_recordings
         started = False
         while not self.stopping:
-            try:
-                await asyncio.to_thread(cleanup_expired_recordings)
-                await asyncio.to_thread(self._prune_viewing_audit)
-                await asyncio.to_thread(self._reconcile_run_folders)
-                await asyncio.to_thread(self._sweep_track_pictures)
-                if started:  # Not at startup: the disks are read from the second pass, five minutes in, so starting up runs no external command.
-                    await asyncio.to_thread(self._watch_disks)
-            except asyncio.CancelledError:
-                raise
-            except (OSError, sqlite3.Error):
-                pass
+            removed = await self._chore("retention", cleanup_expired_recordings)
+            if isinstance(removed, dict) and removed.get("failed"):
+                self._chore_failed("retention, recordings not removed", None, f"{removed['failed']} could not be removed this pass")
+            else:
+                self._chore_failures.pop("retention, recordings not removed", None)
+            await self._chore("audit and log pruning", self._prune_viewing_audit)
+            await self._chore("old run folders", self._reconcile_run_folders)
+            await self._chore("object pictures", self._sweep_track_pictures)
+            if started:  # Not at startup: the disks are read from the second pass, five minutes in, so starting up runs no external command.
+                await self._chore("disk watch", self._watch_disks)
             started = True
             await asyncio.sleep(300)
 
@@ -662,12 +691,7 @@ class RecordingManager:
 
     async def _storage_loop(self) -> None:
         while not self.stopping:
-            try:
-                await asyncio.to_thread(self._sync_storage_health)
-            except asyncio.CancelledError:
-                raise
-            except (OSError, ValueError, sqlite3.Error):
-                pass
+            await self._chore("storage health", self._sync_storage_health)
             await asyncio.sleep(30)
 
     @staticmethod
