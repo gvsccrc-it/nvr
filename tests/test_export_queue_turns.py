@@ -147,7 +147,9 @@ class WaitTests(QueueCase):
     def test_the_api_answers_429_with_retry_after_and_shows_the_limits(self):
         app.dependency_overrides[current_user] = lambda: principal(1, "person1", "operator")
         try:
-            with TestClient(app) as client:
+            # The app runs its own export worker. Left to itself it took the first export, which fails at once on this stand-in recording, and on
+            # a slow run that freed a place before the third request: 202, not 429. Here it finds nothing to take, so both stay queued.
+            with mock.patch.object(exports, "next_queued", return_value=None), TestClient(app) as client:
                 body = {"camera_ids": [self.camera], "start": START.isoformat(), "end": (START + timedelta(seconds=30)).isoformat()}
                 for _ in range(2):
                     self.assertEqual(client.post("/api/exports", json=body).status_code, 202)
@@ -162,7 +164,7 @@ class WaitTests(QueueCase):
         self.assertEqual(limits["each"], 2)
         self.assertEqual(limits["job_hours"], 6)
         self.assertEqual(limits["kept_for_case_packages"], 1)
-        self.assertIn(limits["active"], (1, 2))  # The worker may have finished, or failed, one in the meantime
+        self.assertEqual(limits["active"], 2)
 
 
 class TurnTests(QueueCase):
