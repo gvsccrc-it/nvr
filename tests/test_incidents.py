@@ -120,15 +120,14 @@ class IncidentApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 404)
 
     def test_storage_pressure_groups_affected_cameras_and_recovers(self):
-        # The recorder's own storage check runs once as the client starts, in a thread, with the threshold as it was then: when it finished
+        # The recorder's own storage check (housekeeping.sync_storage_health) runs once as the client starts, in a thread, with the threshold as it was then: when it finished
         # between this test's request and its read, it marked the volume healthy again (main's run after #600). What is tested here is the
         # storage page's check, so the client is started again without that loop.
         self.context.__exit__(None, None, None)
 
-        async def no_storage_loop(manager):
-            return None
+        from app import housekeeping
 
-        patch = mock.patch.object(RecordingManager, "_storage_loop", no_storage_loop)
+        patch = mock.patch.object(housekeeping, "sync_storage_health", lambda: None)
         patch.start()
         self.addCleanup(patch.stop)
         self.context = TestClient(app)

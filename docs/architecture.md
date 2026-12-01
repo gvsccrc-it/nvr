@@ -8,7 +8,7 @@ The container entrypoint (`app.entrypoint`) runs `app.workers.supervisor`. The s
 
 | Worker | Module | Responsibility |
 |---|---|---|
-| `recorder` | `app.workers.recorder` | Recording tasks, schedule supervision, retention cleanup, storage health, ONVIF events and server motion fallback. |
+| `recorder` | `app.workers.recorder` | Recording tasks, schedule supervision, ONVIF events and server motion fallback; and the housekeeping that runs beside them on a timer (`app/housekeeping.py`: retention, pruning of the audit and logs, old run folders, object pictures, the disk watch, storage headroom, storage health). |
 | `exporter` | `app.workers.exporter` | Rendering queued export jobs; polls every 2 seconds for queued jobs and cancel requests. |
 | `ai` | `app.workers.ai` | Person/vehicle analysis on selected cameras, storing detections and tracks. |
 | `rules` | `app.workers.rules` | Evaluating enabled rules over newly stored detections and recording rule events; polls every second, and a rule change nudges it. |
