@@ -95,6 +95,30 @@ class CommandTests(unittest.TestCase):
                          b"ffconcat version 1.0\nfile rtsp://camera.example.test/stream\noption rtsp_transport tcp\noption rw_timeout 15000000\n")
 
 
+class OnePlaceTests(unittest.TestCase):
+    """The steps are written once. These read the source of ``app/``: the pieces are not imported from, or written out in, any other module."""
+
+    APP = Path(__file__).resolve().parent.parent / "app"
+
+    def sources(self) -> dict[str, str]:
+        return {path.relative_to(self.APP).as_posix(): path.read_text(encoding="utf-8") for path in self.APP.rglob("*.py")}
+
+    def test_the_protocol_list_is_written_only_in_camera_stream(self):
+        written = sorted(name for name, source in self.sources().items() if "-protocol_whitelist" in source or "rtsp,rtsps,tcp,udp" in source)
+        # recording.py still builds its own inputs with the shared list (the owner's decision of 1 December 2026: it moves, if at all, last).
+        self.assertEqual(written, ["camera_stream.py", "recording.py"])
+        self.assertNotIn("rtsp,rtsps,tcp,udp", self.sources()["recording.py"])  # It names the list; it does not write it out
+
+    def test_only_recording_uses_the_pieces_by_their_old_private_names(self):
+        users = sorted(name for name, source in self.sources().items() if "_manifest_bytes" in source or "_PROTOCOLS" in source.replace("STREAM_PROTOCOLS", "").replace("REPLAY_PROTOCOLS", ""))
+        self.assertEqual(users, ["recording.py"])
+
+    def test_web_addresses_are_allowed_only_for_a_cameras_replay(self):
+        self.assertEqual(sorted(set(camera_stream.REPLAY_PROTOCOLS.split(",")) - set(camera_stream.PROTOCOLS.split(","))), ["file", "http", "https"])
+        users = sorted(name for name, source in self.sources().items() if "REPLAY_PROTOCOLS" in source)
+        self.assertEqual(users, ["backfill.py", "camera_stream.py"])
+
+
 class SourceTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()

@@ -21,9 +21,8 @@ import struct
 from dataclasses import dataclass, field
 from typing import Callable, Iterator
 
-from . import acceleration, camera_destination
+from . import acceleration, camera_destination, camera_stream
 from .processes import end_process
-from .recording import _PROTOCOLS, _manifest_bytes
 
 logger = logging.getLogger("nvr.live")
 
@@ -353,7 +352,7 @@ class LiveStream:
         encoder = acceleration.encoder(crf=26, speed="ultrafast") if hardware else acceleration.build(None, crf=26, speed="ultrafast")
         if self.converts:
             args += [*encoder.pre, *(acceleration.decode_args() if hardware else [])]
-        args += ["-f", "concat", "-safe", "0", "-protocol_whitelist", _PROTOCOLS, "-i", "pipe:0", "-map", "0:v:0"]
+        args += [*camera_stream.input_args(), "-map", "0:v:0"]  # The camera's login on standard input, camera protocols only (#650)
         if self.converts:
             chain = encoder.filters(self.video_filter)
             if chain:
@@ -418,7 +417,7 @@ class LiveStream:
             self.connections += 1
             self._stage("spawned_ms")
             assert self.process.stdin and self.process.stdout
-            self.process.stdin.write(_manifest_bytes(self._target))
+            self.process.stdin.write(camera_stream.manifest_bytes(self._target))
             await self.process.stdin.drain()
             self.process.stdin.close()
             fragmenter = Fragmenter()

@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from app import live_hub, privacy
+from app import camera_stream, live_hub, privacy
 from app.credentials import encrypt
 from app.exports import ExportManager, create_export_record
 from app.security import hash_password
@@ -118,8 +118,8 @@ class PrivacyTests(PrivacyCase):
             stream = live_hub.LiveStream(("test",), str(self.clip), False, video_filter=privacy.drawbox_filter([MASK]))
             viewer = live_hub.Viewer()
             stream.add(viewer)
-            with patch.object(live_hub, "_PROTOCOLS", live_hub._PROTOCOLS + ",file"), \
-                    patch.object(live_hub, "_manifest_bytes", lambda source: f"ffconcat version 1.0\nfile file:{source}\n".encode()):
+            with patch.object(camera_stream, "PROTOCOLS", camera_stream.PROTOCOLS + ",file"), \
+                    patch.object(camera_stream, "manifest_bytes", lambda source: f"ffconcat version 1.0\nfile file:{source}\n".encode()):
                 stream.start()
                 await asyncio.wait_for(stream.ready.wait(), 20)
                 fragment = await asyncio.wait_for(viewer.queue.get(), 20)
@@ -274,8 +274,8 @@ class LiveRouteTests(PrivacyCase):
     """The real live routes: masks drawn, refusals, slot limits and streams ended when masks change."""
 
     def file_stream(self):
-        return (patch.object(live_hub, "_PROTOCOLS", live_hub._PROTOCOLS + ",file"),
-                patch.object(live_hub, "_manifest_bytes", lambda source: f"ffconcat version 1.0\nfile file:{self.clip}\n".encode()))
+        return (patch.object(camera_stream, "PROTOCOLS", camera_stream.PROTOCOLS + ",file"),
+                patch.object(camera_stream, "manifest_bytes", lambda source: f"ffconcat version 1.0\nfile file:{self.clip}\n".encode()))
 
     def receive_video(self, client, query="") -> bytes:
         protocols, manifest = self.file_stream()

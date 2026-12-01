@@ -16,7 +16,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from app import acceleration, live_hub
+from app import acceleration, camera_stream, live_hub
 from app.api import live_media
 from app.application import create_app
 from app.credentials import encrypt
@@ -231,7 +231,7 @@ class HevcLiveTests(unittest.TestCase):
         self.addCleanup(acceleration.reset_for_tests)
         self.feeds: list[subprocess.Popen] = []
         # Cameras are fed through named pipes at real-time speed, since there is no RTSP server here; the hub reads them as it would a camera.
-        for patcher in (patch.object(live_hub, "_PROTOCOLS", live_hub._PROTOCOLS + ",file"), patch.object(live_media, "safe_stream_url", lambda value: value)):
+        for patcher in (patch.object(camera_stream, "PROTOCOLS", camera_stream.PROTOCOLS + ",file"), patch.object(live_media, "safe_stream_url", lambda value: value)):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.app = create_app(start_workers=False)

@@ -10,6 +10,9 @@ Every part of the NVR that reads a camera does the same things first, and each w
 4. **Allow FFmpeg camera protocols only** (``PROTOCOLS``): it cannot be made to read a local file or fetch a web address.
 5. **Give the child the trimmed environment** (``child_environment``), and end it when the reader is done.
 
+The readers: the tamper check, camera inspection, keyframes, detection, live view (the hub and the audio and MJPEG routes) and backfill.
+Backfill writes its own concat list (it reads part of a replay) and uses the one wider protocol list, ``REPLAY_PROTOCOLS``.
+
 ``source_for`` does 1 and 2 for a stored camera. ``input_args`` and ``manifest_bytes`` are 3 and 4. ``read_once`` and ``start`` run
 FFmpeg with all five, for a reader that wants one answer and for one that goes on reading. Callers keep what is theirs: what they ask
 FFmpeg to produce, and how they word a failure.
@@ -29,6 +32,9 @@ from . import camera_destination
 from .child_env import child_environment
 
 PROTOCOLS = "concat,pipe,rtsp,rtsps,tcp,udp,rtp,tls,crypto"
+# For a camera's own recording played back to fill a gap (app/backfill.py): the replay address a camera gives can be a web address, so
+# those are allowed there, and nowhere else. The one wider list, kept beside the usual one so there is one place to read both.
+REPLAY_PROTOCOLS = "concat,pipe,file,http,https,rtsp,rtsps,tcp,udp,rtp,tls,crypto"
 
 
 def safe_stream_url(raw: str) -> str:
