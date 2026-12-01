@@ -130,6 +130,25 @@ class PathTests(Case):
         self.assertEqual((pinned.url, pinned.host, pinned.sni, pinned.request()["extensions"]), ("http://192.0.2.44:8080/hook", "192.0.2.44:8080", None, {}))
 
 
+def _read_request(connection) -> bytes:
+    """A whole request, its body included. Answering and closing after one read left the body unread when it arrived a moment after the
+    headers, and closing a socket with unread data resets the connection: the client then saw "Connection reset by peer", not the answer."""
+    request = b""
+    while b"\r\n\r\n" not in request:
+        more = connection.recv(65536)
+        if not more:
+            return request
+        request += more
+    head, _, body = request.partition(b"\r\n\r\n")
+    length = next((int(line.split(b":", 1)[1]) for line in head.split(b"\r\n") if line.lower().startswith(b"content-length:")), 0)
+    while len(body) < length:
+        more = connection.recv(65536)
+        if not more:
+            break
+        body += more
+    return request
+
+
 class TlsTests(unittest.TestCase):
     """Connecting by address still checks the certificate against the name."""
 
@@ -168,7 +187,7 @@ class TlsTests(unittest.TestCase):
                     return
                 try:
                     with server_context.wrap_socket(raw, server_side=True) as tls:
-                        tls.recv(65536)
+                        _read_request(tls)
                         tls.sendall(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 except (ssl.SSLError, OSError):
                     pass
