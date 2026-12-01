@@ -23,9 +23,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
-from . import access, coverage, rule_actions, search, track_privacy
+from . import access, coverage, delivery_queue, rule_actions, search, track_privacy
 from .credentials import decrypt, encrypt
-from .store import connect, has_row
+from .store import connect
 from .webhooks import pin_target_url, validate_target_url
 from app.clock import now as _now, parse as _parse
 
@@ -550,43 +550,24 @@ def summarise_now(db: sqlite3.Connection, text: str) -> tuple[str | None, str | 
 
 # --- delivery --------------------------------------------------------------------------------------------------------------------------------
 
+QUEUE = delivery_queue.Queue(
+    table="digest_deliveries", stamp=_iso, retry_seconds=rule_actions.RETRY_SECONDS, max_attempts=MAX_ATTEMPTS, done="delivered", done_at="delivered_at", response_status=True,
+    extra_columns="a.settings_json,a.secret_ciphertext,a.enabled AS action_enabled", joins="LEFT JOIN digest_actions a ON a.id=d.action_id")  # Its rows go with their digest
+
+
 def recover_inflight() -> None:
-    with connect() as db:
-        db.execute("UPDATE digest_deliveries SET status='queued',next_attempt_at=?,last_error='process_restarted' WHERE status='sending'", (_iso(_now()),))
+    delivery_queue.recover(QUEUE, _now())
 
 
 def _claim() -> dict[str, Any] | None:
-    now = _iso(_now())
-    with connect() as db:
-        if not has_row(db, "SELECT 1 FROM digest_deliveries WHERE status='queued' AND next_attempt_at<=? LIMIT 1", (now,)):
-            return None
-        db.execute("BEGIN IMMEDIATE")
-        try:
-            row = db.execute("SELECT d.*,a.settings_json,a.secret_ciphertext,a.enabled AS action_enabled FROM digest_deliveries d LEFT JOIN digest_actions a ON a.id=d.action_id "
-                             "WHERE d.status='queued' AND d.next_attempt_at<=? ORDER BY d.next_attempt_at,d.created_at LIMIT 1", (now,)).fetchone()
-            if row is None:
-                db.execute("COMMIT")
-                return None
-            attempt = int(row["attempt_count"]) + 1
-            db.execute("UPDATE digest_deliveries SET status='sending',attempt_count=?,updated_at=? WHERE id=?", (attempt, now, row["id"]))
-        except BaseException:
-            db.execute("ROLLBACK")
-            raise
-        db.execute("COMMIT")
-    return {**dict(row), "attempt_count": attempt}
+    return delivery_queue.claim(QUEUE, _now())
 
 
 def _finish(delivery_id: str, attempt: int, *, response_status: int | None = None, error: str | None = None, retryable: bool = False) -> None:
-    now = _now()
-    with connect() as db:
-        if error is None:
-            db.execute("UPDATE digest_deliveries SET status='delivered',response_status=?,last_error=NULL,updated_at=?,delivered_at=? WHERE id=?",
-                       (response_status, _iso(now), _iso(now), delivery_id))
-        else:
-            retry = retryable and attempt < MAX_ATTEMPTS
-            next_at = now + timedelta(seconds=rule_actions.RETRY_SECONDS[min(attempt - 1, len(rule_actions.RETRY_SECONDS) - 1)])
-            db.execute("UPDATE digest_deliveries SET status=?,response_status=?,last_error=?,next_attempt_at=?,updated_at=? WHERE id=?",
-                       ("queued" if retry else "failed", response_status, error, _iso(next_at), _iso(now), delivery_id))
+    if error is None:
+        delivery_queue.succeeded(QUEUE, delivery_id, _now(), response_status=response_status)
+    else:
+        delivery_queue.failed(QUEUE, delivery_id, attempt, error, _now(), retryable=retryable, response_status=response_status)
 
 
 def deliveries(schedule_id: str, limit: int = 100) -> list[dict[str, Any]]:
