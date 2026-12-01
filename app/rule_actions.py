@@ -15,16 +15,16 @@ import os
 import sqlite3
 import time
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
 
-from . import camera_destination, email_outbox, mqtt, ms_mail
+from . import camera_destination, delivery_queue, email_outbox, mqtt, ms_mail
 from .alarms import label_text
 from .credentials import decrypt, encrypt
-from .store import connect, has_row
+from .store import connect
 from .webhooks import Pinned, pin_target_url, signed_headers, validate_target_url
 from app.clock import now as _now
 
@@ -263,7 +263,7 @@ def recover_inflight() -> list[dict[str, Any]]:
         if relays:
             db.executemany("UPDATE rule_action_deliveries SET status='failed',last_error='interrupted_by_restart',updated_at=? WHERE id=?",
                            [(_now().isoformat(), relay["id"]) for relay in relays])
-        db.execute("UPDATE rule_action_deliveries SET status='queued',next_attempt_at=?,last_error='process_restarted' WHERE status='sending'", (_now().isoformat(),))
+    delivery_queue.recover(QUEUE, _now())  # Every other kind is tried again
     return relays
 
 
@@ -291,59 +291,37 @@ async def release_interrupted(relays: list[dict[str, Any]]) -> None:
             db.execute("UPDATE rule_action_deliveries SET last_error=? WHERE id=?", (outcome, relay["id"]))
 
 
+QUEUE = delivery_queue.Queue(
+    table="rule_action_deliveries", stamp=datetime.isoformat, retry_seconds=RETRY_SECONDS, max_attempts=MAX_ATTEMPTS, keep=KEEP_DELIVERIES, done="delivered", done_at="delivered_at",
+    response_status=True, extra_columns="a.settings_json, a.secret_ciphertext, a.enabled AS action_enabled", joins="LEFT JOIN rule_actions a ON a.id=d.action_id",
+    one_at_a_time_for="action_id")  # One delivery at a time for each action (its destination), so a receiver that does not answer holds up only its own (#527)
+
+
 def _claim() -> dict[str, Any] | None:
-    now = _now().isoformat()
-    with connect() as db:
-        if not has_row(db, "SELECT 1 FROM rule_action_deliveries WHERE status='queued' AND next_attempt_at<=? LIMIT 1", (now,)):
-            return None
-        db.execute("BEGIN IMMEDIATE")
-        try:
-            row = db.execute(
-                "SELECT d.*, a.settings_json, a.secret_ciphertext, a.enabled AS action_enabled FROM rule_action_deliveries d "
-                "LEFT JOIN rule_actions a ON a.id=d.action_id WHERE d.status='queued' AND d.next_attempt_at<=? "
-                # One delivery at a time for each action (its destination), so a receiver that does not answer holds up only its own (#527)
-                "AND NOT EXISTS (SELECT 1 FROM rule_action_deliveries busy WHERE busy.action_id=d.action_id AND busy.status='sending') "
-                "ORDER BY d.next_attempt_at, d.created_at LIMIT 1",
-                (now,),
-            ).fetchone()
-            if row is None:
-                db.execute("COMMIT")
-                return None
-            attempt = int(row["attempt_count"]) + 1
-            db.execute("UPDATE rule_action_deliveries SET status='sending',attempt_count=?,updated_at=? WHERE id=?", (attempt, now, row["id"]))
-        except BaseException:
-            db.execute("ROLLBACK")
-            raise
-        db.execute("COMMIT")
-    return {**dict(row), "attempt_count": attempt}
+    return delivery_queue.claim(QUEUE, _now())
 
 
 def _finish(delivery_id: str, attempt: int, *, response_status: int | None = None, error: str | None = None, retryable: bool = False) -> None:
     now = _now()
-    with connect() as db:
-        if error is None:
-            db.execute("UPDATE rule_action_deliveries SET status='delivered',response_status=?,last_error=NULL,updated_at=?,delivered_at=? WHERE id=?",
-                       (response_status, now.isoformat(), now.isoformat(), delivery_id))
-        else:
-            retry = retryable and attempt < MAX_ATTEMPTS
-            next_at = now + timedelta(seconds=RETRY_SECONDS[min(attempt - 1, len(RETRY_SECONDS) - 1)])
-            db.execute("UPDATE rule_action_deliveries SET status=?,response_status=?,last_error=?,next_attempt_at=?,updated_at=? WHERE id=?",
-                       ("queued" if retry else "failed", response_status, error, next_at.isoformat(), now.isoformat(), delivery_id))
-        _prune_history(db, now)
+    if error is None:
+        delivery_queue.succeeded(QUEUE, delivery_id, now, response_status=response_status)
+    else:
+        delivery_queue.failed(QUEUE, delivery_id, attempt, error, now, retryable=retryable, response_status=response_status)
+    _prune_history(now)
 
 
 PRUNE_EVERY_SECONDS = 3600.0
 _pruned_at: float | None = None
 
 
-def _prune_history(db: sqlite3.Connection, now: Any) -> None:
+def _prune_history(now: datetime) -> None:
     """Drop finished deliveries past ``KEEP_DELIVERIES``. It ran after every delivery, reading the whole history each time; what it removes
     is days old, so once an hour is as good (#353)."""
     global _pruned_at
     if _pruned_at is not None and time.monotonic() - _pruned_at < PRUNE_EVERY_SECONDS:
         return
     _pruned_at = time.monotonic()
-    db.execute("DELETE FROM rule_action_deliveries WHERE status IN ('delivered','failed') AND updated_at<?", ((now - KEEP_DELIVERIES).isoformat(),))
+    delivery_queue.prune(QUEUE, now)
 
 
 def _message(payload: dict[str, Any]) -> str:
