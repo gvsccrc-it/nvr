@@ -50,6 +50,14 @@ Storage space comes before the retention policy. A recorder fills its disks by d
 - Deletions are counted in the day's retention deletion record like any other, so the coverage and playback show the footage as removed.
 - Footage removed this way can be younger than its retention policy: the retention forecast shows which cameras cannot be held for their policy at their write rate.
 
+## When housekeeping fails
+
+Removing old footage, pruning the audit and logs, clearing old run folders and object pictures, watching the disks, and keeping storage headroom and storage health are done by the recorder on a timer, beside recording. Each is a separate step: one that fails does not stop the others, and is tried again on its next pass.
+
+A step whose last pass failed is named on **Settings › General › System status** ("The recorder's housekeeping is failing") until it next works, and is in the server log under "Recorder housekeeping" with the cause. The status page shows only the kind of error, never its text. Recording itself is not affected, but what the step does is not being done: if retention is the one failing, old footage is not being removed. There is no alert for this yet; it is on the status page and in the log.
+
+`GET /api/system/status` (administrators) has it as `housekeeping.failing`: each with `name`, `failing_since`, `last_failed_at`, `kind` and `detail`.
+
 ## Sections of Settings › Recording & storage
 
 The page shows one section at a time, chosen from the tabs along its top: Volumes, Headroom, Disk health, Forecast, Retention (the default and the alarm footage period) and Backups. The tabs work with the arrow keys. The page opens on Volumes each time.
