@@ -46,7 +46,7 @@ class PackageTooLarge(ValueError):
 
 class Budget:
     """What one check may still inflate: a case package's own members and every clip inside it draw on the same budget, the verification
-    size limit (``exports.MAX_VERIFY_PACKAGE_BYTES``, 2 GiB), not one each."""
+    size limit (``evidence_package.MAX_VERIFY_PACKAGE_BYTES``, 2 GiB), not one each."""
 
     def __init__(self, limit: int) -> None:
         self.left = limit
