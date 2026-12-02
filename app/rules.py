@@ -712,44 +712,30 @@ def _external_matches(rule: Rule, event: dict[str, Any]) -> bool:
             and (not condition.get("subjects") or event["subject"] in condition["subjects"]))
 
 
+def _kept_external(db: sqlite3.Connection, start: str, end: str) -> list[dict[str, Any]]:
+    """The external events of [start, end), from those kept, once for each camera they are mapped to."""
+    rows = db.execute(
+        "SELECT e.id,e.source_id,e.type,e.subject,e.occurred_at,k.camera_id,c.name AS camera_name FROM external_events e JOIN external_event_cameras k ON k.event_id=e.id "
+        "JOIN cameras c ON c.id=k.camera_id WHERE e.occurred_at>=? AND e.occurred_at<? ORDER BY e.occurred_at,e.id", (start, end)).fetchall()
+    return [{"camera_id": row["camera_id"], "camera_name": row["camera_name"], "at": row["occurred_at"], "track_id": None, "label": row["type"], "box": json.loads(FULL_FRAME),
+             "source_id": row["source_id"], "type": row["type"], "subject": row["subject"]} for row in rows]
+
+
+_EXTERNAL = _EventKind(
+    "external_event",
+    asks=lambda db, rule, event: _external_matches(rule, event),
+    track=lambda event, event_id: f"external-{event['id']}-{event['camera_id']}", label=lambda event: event["type"], box=lambda event: FULL_FRAME,
+    kept=_kept_external, asks_kept=lambda db, rule: lambda row: _external_matches(rule, row))
+
+
 def fire_external(db: sqlite3.Connection, camera_id: str, event: dict[str, Any], at: datetime) -> int:
     """Raise an alarm for each ``external_event`` rule that watches the camera and asks about this event, inside the caller's transaction."""
-    groups = _camera_groups(db, camera_id)
-    fired = 0
-    for rule in load_rules(db):
-        if rule.condition_type != "external_event" or not rule.watches_camera(camera_id, groups) or not _external_matches(rule, event):
-            continue
-        if at < rule.active_from or not rule.scheduled(at):
-            continue
-        if rule.cooldown and db.execute("SELECT 1 FROM rule_events WHERE rule_id=? AND camera_id=? AND occurred_at>? AND occurred_at<? LIMIT 1",
-                                        (rule.id, camera_id, (at - rule.cooldown).isoformat(), (at + rule.cooldown).isoformat())).fetchone():
-            continue
-        event_id = str(uuid.uuid4())
-        db.execute("INSERT INTO rule_events(id,rule_id,rule_name,camera_id,track_id,detection_id,label,condition_type,occurred_at,box_json) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                   (event_id, rule.id, rule.name, camera_id, f"external-{event['id']}-{camera_id}", None, event["type"], "external_event", at.isoformat(), FULL_FRAME))
-        create_alarm(db, event_id)
-        fired += 1
-    return fired
+    return _fire_event(db, _EXTERNAL, camera_id, at, {**event, "camera_id": camera_id})
 
 
 def _replay_external(rule: Rule, start: datetime, end: datetime) -> list[dict[str, Any]]:
     """The external events of [start, end) the rule would have fired on, from those kept."""
-    with connect() as db:
-        rows = db.execute(
-            "SELECT e.id,e.source_id,e.type,e.subject,e.occurred_at,k.camera_id,c.name AS camera_name FROM external_events e JOIN external_event_cameras k ON k.event_id=e.id "
-            "JOIN cameras c ON c.id=k.camera_id WHERE e.occurred_at>=? AND e.occurred_at<? ORDER BY e.occurred_at,e.id",
-            (start.astimezone(timezone.utc).isoformat(), end.astimezone(timezone.utc).isoformat())).fetchall()
-        groups = {row["camera_id"]: _camera_groups(db, row["camera_id"]) for row in rows}
-    events, last = [], {}
-    for row in rows:
-        at = _parse(row["occurred_at"])
-        if not rule.watches_camera(row["camera_id"], groups[row["camera_id"]]) or not _external_matches(rule, dict(row)) or at < rule.active_from or not rule.scheduled(at):
-            continue
-        if rule.cooldown and row["camera_id"] in last and abs(at - last[row["camera_id"]]) < rule.cooldown:
-            continue
-        last[row["camera_id"]] = at
-        events.append({"camera_id": row["camera_id"], "camera_name": row["camera_name"], "track_id": None, "label": row["type"], "occurred_at": at.isoformat(), "box": json.loads(FULL_FRAME)})
-    return events
+    return _replay_events(_EXTERNAL, rule, start, end)
 
 
 def fire_plate(db: sqlite3.Connection, camera_id: str, track_id: str, plate: str, at: datetime, box: dict[str, float]) -> int:
