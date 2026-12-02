@@ -87,7 +87,7 @@ def _cameras(out: _Output, db: sqlite3.Connection, scrub: logforward.Scrubber) -
 
 
 def _live(out: _Output) -> None:
-    from .api.live_media import live_counts  # The streams live in the web process, which serves this.
+    from .live_places import live_counts  # The streams live in the web process, which serves this.
     from .viewing import MAX_LIVE_AUDIO_LISTENERS, MAX_LIVE_VIEWERS
     viewers, listeners = live_counts()
     for name, help_text, value in (

@@ -15,6 +15,7 @@ from unittest import mock
 
 from app import live_hub
 from app.api import live_media
+from app import live_places
 from app.live_hub import LiveHub, LiveStream, Viewer
 from app.viewing import MAX_LIVE_TRANSCODES
 from tests.test_live_ready import Case
@@ -71,8 +72,8 @@ class LimitTests(unittest.TestCase):
         stop = mock.patch.object(LiveStream, "stop", mock.AsyncMock())
         stop.start()
         self.addCleanup(stop.stop)
-        live_media._transcodes.clear()
-        self.addCleanup(live_media._transcodes.clear)
+        live_places.forget_all()
+        self.addCleanup(live_places.forget_all)
 
     def test_opening_and_closing_one_more_masked_camera_than_the_limit_never_passes_it(self):
         async def scenario():
@@ -81,11 +82,11 @@ class LimitTests(unittest.TestCase):
             most = 0
             for number in range(MAX_LIVE_TRANSCODES + 1):
                 key = (f"camera-{number}", "sub", "video", "masked", "x")
-                self.assertTrue(await live_media._acquire_transcode(key, hub), number)
+                self.assertTrue(await live_places.acquire_transcode(key, hub), number)
                 stream, viewer = join(hub, number)
                 most = max(most, len(hub.conversions()))
                 hub.leave(stream, viewer)  # Lingers (5 s) until it is needed
-                live_media._release_transcode(key)
+                live_places.release_transcode(key)
             return most, len(hub.conversions())
 
         most, after = asyncio.run(scenario())
@@ -97,10 +98,10 @@ class LimitTests(unittest.TestCase):
             hub = LiveHub()
             for number in range(MAX_LIVE_TRANSCODES):
                 key = (f"camera-{number}", "sub", "video", "masked", "x")
-                await live_media._acquire_transcode(key, hub)
+                await live_places.acquire_transcode(key, hub)
                 join(hub, number)  # Watched
             variant = types.SimpleNamespace(transcode=False, video_filter=MASK)
-            with mock.patch.object(live_media, "_admit_live_view", return_value=None), mock.patch.object(live_media, "_release_live_view"):
+            with mock.patch.object(live_places, "admit_live_view", return_value=None), mock.patch.object(live_places, "release_live_view"):
                 return await live_media._take_places("camera-new", variant, ("camera-new", "sub", "video", "masked", "x"), hub)
 
         refusal = asyncio.run(scenario())

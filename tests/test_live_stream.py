@@ -13,7 +13,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from app.api import live_media
+from app import live_places
 from app.application import create_app
 from app.credentials import encrypt
 from app.live_hub import Fragmenter, LiveHub, codec_string, summarise_starts
@@ -164,7 +164,7 @@ class LiveStreamTests(unittest.TestCase):
             while hub.snapshot() and time.monotonic() < deadline:
                 time.sleep(0.1)
         self.assertEqual(hub.snapshot(), [])
-        self.assertEqual(live_media._live_view_count, 0)
+        self.assertEqual(live_places.live_counts()[0], 0)
 
     def test_a_changed_stream_url_never_joins_the_old_stream(self):
         hub = self.app.state.live_hub
@@ -178,15 +178,15 @@ class LiveStreamTests(unittest.TestCase):
         self.assertEqual(len(streams), 2)
 
     def test_slots_are_enforced_and_released_on_disconnect(self):
-        with patch.object(live_media, "MAX_LIVE_VIEWERS", 1):
+        with patch.object(live_places, "MAX_LIVE_VIEWERS", 1):
             with self.client.websocket_connect("/api/cameras/cam/live/stream") as first:
                 self._receive_stream(first, 1)
                 message, code = self._refusal("/api/cameras/cam/live/stream")
                 self.assertEqual((message["type"], code), ("busy", 4429))
             deadline = time.monotonic() + 3
-            while live_media._live_view_count and time.monotonic() < deadline:
+            while live_places.live_counts()[0] and time.monotonic() < deadline:
                 time.sleep(0.05)
-            self.assertEqual(live_media._live_view_count, 0)
+            self.assertEqual(live_places.live_counts()[0], 0)
             with self.client.websocket_connect("/api/cameras/cam/live/stream") as again:
                 self.assertEqual(again.receive_json()["type"], "init")
 
@@ -203,7 +203,7 @@ class LiveStreamTests(unittest.TestCase):
     def test_listening_claims_and_returns_an_audio_slot(self):
         with connect() as db:
             db.execute("UPDATE cameras SET audio_enabled=1,audio_supported=1,stream_url_ciphertext=? WHERE id='cam'", (encrypt(os.environ["NVR_RTSP_AUDIO_TEST_URL"]),))
-        with patch.object(live_media, "MAX_LIVE_AUDIO_LISTENERS", 1):
+        with patch.object(live_places, "MAX_LIVE_AUDIO_LISTENERS", 1):
             with self.client.websocket_connect("/api/cameras/cam/live/stream") as first, \
                  self.client.websocket_connect("/api/cameras/cam/live/stream") as second:
                 self.assertTrue(first.receive_json()["audio"])
@@ -221,9 +221,9 @@ class LiveStreamTests(unittest.TestCase):
                 self.assertEqual(replies[1]["detail"], "All live audio slots are in use")
                 first.send_json({"type": "listen", "on": False})
             deadline = time.monotonic() + 3
-            while live_media._live_audio_count and time.monotonic() < deadline:
+            while live_places.live_counts()[1] and time.monotonic() < deadline:
                 time.sleep(0.05)
-            self.assertEqual(live_media._live_audio_count, 0)
+            self.assertEqual(live_places.live_counts()[1], 0)
 
     def test_api_tokens_need_the_media_scope(self):
         media = self.client.post("/api/admin/api-tokens", json={"name": "wall", "scopes": ["media"]}).json()["secret"]

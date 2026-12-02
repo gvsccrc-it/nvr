@@ -193,12 +193,12 @@ class SeriesTests(MetricsCase):
         self.assertEqual(list(buckets.values()), sorted(buckets.values()))  # Never decreasing.
 
     def test_live_viewers_and_slots_follow_the_streams(self):
-        from app.api import live_media
-        self.assertTrue(live_media._acquire_live_view(self.d1))
+        from app import live_places
+        self.assertTrue(live_places.acquire_live_view(self.d1))
         try:
             text = self.scrape()
         finally:
-            live_media._release_live_view(self.d1)
+            live_places.release_live_view(self.d1)
         self.assertEqual(self.samples(text, "nvr_live_viewers")[0][1], 1)
         self.assertEqual(self.samples(text, "nvr_live_viewer_slots")[0][1], 16)
 

@@ -13,6 +13,7 @@ from unittest import mock
 
 from app import capacity
 from app.api import live_media
+from app import live_places
 from app.live_hub import LiveHub
 from app.viewing import MAX_LIVE_STREAMS, MAX_LIVE_VIEWERS, MAX_MJPEG, MAX_MJPEG_EACH
 from tests.test_support import principal
@@ -32,13 +33,7 @@ class ShareCase(unittest.TestCase):
 
     @staticmethod
     def reset():
-        with live_media._live_view_lock:
-            live_media._live_view_count = 0
-            live_media._mjpeg_count = 0
-            live_media._places_by_identity.clear()
-            live_media._viewers_by_stream.clear()
-            live_media._mjpeg_by_identity.clear()
-            live_media._live_camera_status.clear()
+        live_places.forget_all()
 
     def open_tile(self, identity, camera: str):
         """What the WebSocket route does to admit a viewer: a refusal, or None."""
@@ -57,10 +52,10 @@ class PersonShareTests(ShareCase):
 
     def test_a_video_wall_and_an_api_token_each_have_their_own_share(self):
         wall = types.SimpleNamespace(wall=True, token_id="wall-token", id=1)
-        self.assertEqual(live_media.identity_of(wall), ("wall", "wall-token"))
+        self.assertEqual(live_places.identity_of(wall), ("wall", "wall-token"))
         token = types.SimpleNamespace(wall=False, token_id="api-token", id=1)
-        self.assertEqual(live_media.identity_of(token), ("token", "api-token"))
-        self.assertEqual(live_media.identity_of(principal(1, "alice", "operator")), ("person", "1"))
+        self.assertEqual(live_places.identity_of(token), ("token", "api-token"))
+        self.assertEqual(live_places.identity_of(principal(1, "alice", "operator")), ("person", "1"))
         for number in range(16):
             self.assertIsNone(self.open_tile(("wall", "wall-token"), f"camera-{number}"))
         refused = self.open_tile(("wall", "wall-token"), "camera-extra")
@@ -70,9 +65,9 @@ class PersonShareTests(ShareCase):
     def test_a_refused_place_and_a_closed_one_are_given_back(self):
         for number in range(MAX_LIVE_VIEWERS):
             self.open_tile(ALICE, f"camera-{number}")
-        live_media._release_live_view("camera-0", ALICE, key("camera-0"))
+        live_places.release_live_view("camera-0", ALICE, key("camera-0"))
         self.assertIsNone(self.open_tile(ALICE, "camera-again"))
-        self.assertEqual(live_media._places_by_identity[ALICE], MAX_LIVE_VIEWERS)
+        self.assertEqual(live_places.held()["by_identity"][ALICE], MAX_LIVE_VIEWERS)
 
 
 class ServerStreamTests(ShareCase):
@@ -85,19 +80,19 @@ class ServerStreamTests(ShareCase):
         refused = self.open_tile(("person", "late"), "camera-new")
         self.assertIn("32 camera streams are open", refused.message["detail"])
         self.assertIsNone(self.open_tile(("person", "late"), "camera-5"))  # Already open for someone else: allowed
-        self.assertEqual(len(live_media._viewers_by_stream), MAX_LIVE_STREAMS)
+        self.assertEqual(len(live_places.held()["streams"]), MAX_LIVE_STREAMS)
 
 
 class MjpegTests(ShareCase):
     def test_compatibility_tiles_are_two_for_each_person_and_four_in_all(self):
         for _ in range(MAX_MJPEG_EACH):
-            self.assertIsNone(live_media._admit_live_view("camera-1", ALICE, mjpeg=True))
-        self.assertIn("2 compatibility-mode tiles are open for you", live_media._admit_live_view("camera-1", ALICE, mjpeg=True))
+            self.assertIsNone(live_places.admit_live_view("camera-1", ALICE, mjpeg=True))
+        self.assertIn("2 compatibility-mode tiles are open for you", live_places.admit_live_view("camera-1", ALICE, mjpeg=True))
         for _ in range(MAX_MJPEG - MAX_MJPEG_EACH):
-            self.assertIsNone(live_media._admit_live_view("camera-1", BOB, mjpeg=True))
-        self.assertIn("the server is encoding 4 compatibility-mode tiles", live_media._admit_live_view("camera-1", ("person", "3"), mjpeg=True))
-        live_media._release_live_view("camera-1", ALICE, mjpeg=True)
-        self.assertIsNone(live_media._admit_live_view("camera-1", ("person", "3"), mjpeg=True))
+            self.assertIsNone(live_places.admit_live_view("camera-1", BOB, mjpeg=True))
+        self.assertIn("the server is encoding 4 compatibility-mode tiles", live_places.admit_live_view("camera-1", ("person", "3"), mjpeg=True))
+        live_places.release_live_view("camera-1", ALICE, mjpeg=True)
+        self.assertIsNone(live_places.admit_live_view("camera-1", ("person", "3"), mjpeg=True))
 
     def test_the_mjpeg_route_uses_the_persons_share(self):
         import os

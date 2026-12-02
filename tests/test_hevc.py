@@ -18,6 +18,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from app import acceleration, camera_stream, live_hub
 from app.api import live_media
+from app import live_places
 from app.application import create_app
 from app.credentials import encrypt
 from app.live_hub import Fragmenter, LiveStream, codec_string, hevc_codec
@@ -290,7 +291,7 @@ class HevcLiveTests(unittest.TestCase):
             self.assertEqual((init["codec"], init["transcoded"], init["accelerated"]), ("hevc", False, False))
             self.assertRegex(init["mime"], r'^video/mp4; codecs="hvc1\.1\.6\.L\d+\.[0-9A-F]+"$')
             self.assertEqual(self.codec_of(segment, fragments), "hevc")
-            self.assertEqual(live_media.transcode_counts(), (0, 0))  # Nothing was converted
+            self.assertEqual(live_places.transcode_counts(), (0, 0))  # Nothing was converted
 
     def test_any_other_browser_gets_h264_converted_here_and_never_mjpeg(self):
         with self.client.websocket_connect("/api/cameras/cam/live/stream") as websocket:
@@ -298,7 +299,7 @@ class HevcLiveTests(unittest.TestCase):
             self.assertEqual((init["codec"], init["transcoded"], init["accelerated"]), ("h264", True, False))
             self.assertRegex(init["mime"], r'^video/mp4; codecs="avc1\.')
             self.assertEqual(self.codec_of(segment, fragments), "h264")
-            self.assertEqual(live_media.transcode_counts(), (1, 1))
+            self.assertEqual(live_places.transcode_counts(), (1, 1))
             self.assertEqual([(entry["transcoded"], entry["accelerated"]) for entry in self.app.state.live_hub.snapshot()], [(True, False)])
 
     def test_several_viewers_share_one_conversion_and_it_ends_when_they_leave(self):
@@ -311,24 +312,24 @@ class HevcLiveTests(unittest.TestCase):
                     self.assertTrue(init["transcoded"])
                     [stream] = hub.snapshot()
                     self.assertEqual((stream["viewers"], stream["camera_connections"], stream["transcoded"]), (2, 1, True))
-                    self.assertEqual(live_media.transcode_counts(), (1, 2))
-        self.assertTrue(self.wait_for(lambda: live_media.transcode_counts() == (0, 0)), "conversion slots are released on exit")
+                    self.assertEqual(live_places.transcode_counts(), (1, 2))
+        self.assertTrue(self.wait_for(lambda: live_places.transcode_counts() == (0, 0)), "conversion slots are released on exit")
         self.assertTrue(self.wait_for(lambda: not hub.snapshot()), "and the conversion stops")
 
     def test_converted_viewers_count_against_the_slots_and_a_new_conversion_needs_a_free_one(self):
         self.add_camera("two", "Gate", feed=True)
-        with patch.object(live_media, "MAX_LIVE_TRANSCODES", 1):
+        with patch.object(live_places, "MAX_LIVE_TRANSCODES", 1):
             with self.client.websocket_connect("/api/cameras/cam/live/stream") as first:
                 self.receive(first, 1)
                 with self.client.websocket_connect("/api/cameras/cam/live/stream") as more:  # Another viewer of the same conversion is free
                     self.receive(more, 1)
-                    self.assertEqual(live_media.transcode_counts(), (1, 2))
+                    self.assertEqual(live_places.transcode_counts(), (1, 2))
                 with self.client.websocket_connect("/api/cameras/two/live/stream") as refused:
                     self.assertEqual(refused.receive_json()["type"], "busy")
                 with self.client.websocket_connect("/api/cameras/two/live/stream?hevc=true") as native:  # H.265 passed on needs none
                     self.assertEqual(native.receive_json()["type"], "init")
-            self.assertTrue(self.wait_for(lambda: live_media.transcode_counts() == (0, 0)))
-            self.assertTrue(self.wait_for(lambda: live_media._live_view_count == 0))
+            self.assertTrue(self.wait_for(lambda: live_places.transcode_counts() == (0, 0)))
+            self.assertTrue(self.wait_for(lambda: live_places.live_counts()[0] == 0))
             with self.client.websocket_connect("/api/cameras/two/live/stream") as again:
                 self.assertEqual(again.receive_json()["type"], "init")
 
@@ -344,11 +345,11 @@ class HevcLiveTests(unittest.TestCase):
                 init, _, _ = self.receive(websocket, 1)
                 self.assertTrue(init["transcoded"])
                 most = max(most, len(hub.conversions()))
-                self.assertLessEqual(len(hub.conversions()), live_media.MAX_LIVE_TRANSCODES, camera_id)
-        self.assertLessEqual(most, live_media.MAX_LIVE_TRANSCODES)
-        self.assertEqual(live_media.transcode_counts(), (0, 0))  # Nobody is watching
+                self.assertLessEqual(len(hub.conversions()), live_places.MAX_LIVE_TRANSCODES, camera_id)
+        self.assertLessEqual(most, live_places.MAX_LIVE_TRANSCODES)
+        self.assertEqual(live_places.transcode_counts(), (0, 0))  # Nobody is watching
         status = self.client.get("/api/system/status").json()["live"]
-        self.assertLessEqual(status["conversions"], live_media.MAX_LIVE_TRANSCODES)
+        self.assertLessEqual(status["conversions"], live_places.MAX_LIVE_TRANSCODES)
         # And none is kept for ten minutes: each closes a few seconds after its viewer left.
         self.assertTrue(self.wait_for(lambda: not hub.conversions(), seconds=live_hub.LINGER_SECONDS + 6), "the conversions stop soon after the last viewer leaves")
         self.assertEqual(self.client.get("/api/system/status").json()["live"]["conversions"], 0)
@@ -356,7 +357,7 @@ class HevcLiveTests(unittest.TestCase):
     def test_a_conversion_nobody_is_watching_makes_room_for_a_new_one(self):
         self.add_camera("two", "Gate", feed=True)
         hub = self.app.state.live_hub
-        with patch.object(live_media, "MAX_LIVE_TRANSCODES", 1):
+        with patch.object(live_places, "MAX_LIVE_TRANSCODES", 1):
             with self.client.websocket_connect("/api/cameras/cam/live/stream") as first:
                 self.receive(first, 1)
             self.assertEqual([stream.key[0] for stream in hub.conversions()], ["cam"])  # Still running for a few seconds, with no viewer
@@ -384,13 +385,13 @@ class HevcLiveTests(unittest.TestCase):
         self.assertAlmostEqual(asyncio.run(seconds_kept(transcode=True)), live_hub.LINGER_SECONDS, delta=1)  # Converted from H.265: never kept
 
     def test_a_refused_viewer_slot_leaves_no_conversion_counted(self):
-        with patch.object(live_media, "MAX_LIVE_VIEWERS", 1):
+        with patch.object(live_places, "MAX_LIVE_VIEWERS", 1):
             with self.client.websocket_connect("/api/cameras/cam/live/stream") as first:
                 self.receive(first, 1)
                 with self.client.websocket_connect("/api/cameras/cam/live/stream") as refused:
                     self.assertEqual(refused.receive_json()["type"], "busy")
-                self.assertEqual(live_media.transcode_counts(), (1, 1))
-        self.assertTrue(self.wait_for(lambda: live_media.transcode_counts() == (0, 0)))
+                self.assertEqual(live_places.transcode_counts(), (1, 1))
+        self.assertTrue(self.wait_for(lambda: live_places.transcode_counts() == (0, 0)))
 
     def test_mjpeg_is_offered_only_when_the_conversion_and_the_pass_through_both_fail(self):
         self.add_camera("broken", "Dead", feed=False)  # Its pipe does not exist: nothing can be read from it
@@ -402,7 +403,7 @@ class HevcLiveTests(unittest.TestCase):
             self.assertEqual(closed.exception.code, 4415)
         with self.client.websocket_connect("/api/cameras/broken/live/stream?hevc=true") as websocket:
             self.assertEqual(websocket.receive_json()["type"], "unsupported")
-        self.assertEqual(live_media.transcode_counts(), (0, 0))
+        self.assertEqual(live_places.transcode_counts(), (0, 0))
         # Other codecs the browser cannot play are refused to the fallback as before.
         self.add_camera("old", "Old", codec="mjpeg", feed=False)
         with self.client.websocket_connect("/api/cameras/old/live/stream") as websocket:
@@ -435,7 +436,7 @@ class HevcLiveTests(unittest.TestCase):
         self.assertIn(status["acceleration"]["selected"], (None, "nvenc", "qsv", "vaapi"))
         self.assertTrue(status["acceleration"]["ffmpeg"])
         self.assertEqual(status["live"], {"viewers": 0, "audio_listeners": 0, "conversions": 0, "converted_viewers": 0,
-                                          "masked_conversions": 0, "conversion_limit": live_media.MAX_LIVE_TRANSCODES})  # Masked re-encodes counted too (#488)
+                                          "masked_conversions": 0, "conversion_limit": live_places.MAX_LIVE_TRANSCODES})  # Masked re-encodes counted too (#488)
         with self.client.websocket_connect("/api/cameras/cam/live/stream") as websocket:
             self.receive(websocket, 1)
             live = self.client.get("/api/system/status").json()["live"]
@@ -448,7 +449,7 @@ class HevcLiveTests(unittest.TestCase):
         with self.client.websocket_connect("/api/cameras/cam/live/stream?hevc=true") as websocket:
             init, segment, fragments = self.receive(websocket, 3)
             self.assertEqual((init["codec"], init["transcoded"], self.codec_of(segment, fragments)), ("h264", False, "h264"))
-            self.assertEqual(live_media.transcode_counts(), (1, 1))  # Masked streams share the conversions' limit, as decided on #488 (they were never counted)
+            self.assertEqual(live_places.transcode_counts(), (1, 1))  # Masked streams share the conversions' limit, as decided on #488 (they were never counted)
 
 
 @unittest.skipUnless(HAS_X265, "An H.265 encoder is required")

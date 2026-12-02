@@ -25,7 +25,7 @@ def _live(request: Request) -> dict[str, int]:
     """Live video being served from this process: streams and viewers, and the re-encodes running, H.265 conversions and masked streams
     together, with how many of them are masked (#488). One that is closing after its last viewer left still uses the processor, so it is
     counted."""
-    from app.api.live_media import live_counts, transcode_counts
+    from app.live_places import live_counts, transcode_counts
     from app.viewing import MAX_LIVE_TRANSCODES
     hub = getattr(request.app.state, "live_hub", None)
     viewers, listeners = live_counts()

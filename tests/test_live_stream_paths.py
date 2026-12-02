@@ -21,6 +21,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from app import privacy
 from app.api import live_media
+from app import live_places
 from app.application import create_app
 from app.credentials import encrypt
 from app.store import connect
@@ -103,9 +104,9 @@ class LiveStreamPathTests(unittest.TestCase):
 
     def assert_everything_given_back(self):
         deadline = time.monotonic() + 3
-        while (live_media._live_view_count or live_media._live_audio_count or live_media._transcodes) and time.monotonic() < deadline:
+        while (live_places.live_counts()[0] or live_places.live_counts()[1] or live_places.held()["conversions"]) and time.monotonic() < deadline:
             time.sleep(0.02)
-        self.assertEqual((live_media._live_view_count, live_media._live_audio_count, dict(live_media._transcodes)), (0, 0, {}))
+        self.assertEqual((live_places.live_counts()[0], live_places.live_counts()[1], live_places.held()["conversions"]), (0, 0, {}))
 
     def refusal(self, path: str) -> tuple[dict, int]:
         with self.client.websocket_connect(path) as websocket:
@@ -129,7 +130,7 @@ class LiveStreamPathTests(unittest.TestCase):
 
     def test_no_conversion_slot_left_refuses_and_gives_the_view_slot_back(self):
         self.camera("h5", "hevc")
-        with patch.object(live_media, "MAX_LIVE_TRANSCODES", 0):
+        with patch.object(live_places, "MAX_LIVE_TRANSCODES", 0):
             message, code = self.refusal("/api/cameras/h5/live/stream")
         self.assertEqual((message["type"], code), ("busy", live_media.CLOSE_BUSY))
         self.assertIn("conversion slots", message["detail"])
@@ -236,11 +237,11 @@ class LiveStreamPathTests(unittest.TestCase):
             init = websocket.receive_json()
             websocket.receive_bytes()
             self.assertEqual((init["audio"], init["listening"]), (True, True))
-            self.assertEqual(live_media._live_audio_count, 1)
+            self.assertEqual(live_places.live_counts()[1], 1)
             websocket.send_json({"type": "listen", "on": False})
             self.assertEqual(websocket.receive_json(), {"type": "listening", "on": False, "detail": None})
-            self.assertEqual(live_media._live_audio_count, 0)
-            with patch.object(live_media, "MAX_LIVE_AUDIO_LISTENERS", 0):
+            self.assertEqual(live_places.live_counts()[1], 0)
+            with patch.object(live_places, "MAX_LIVE_AUDIO_LISTENERS", 0):
                 websocket.send_json({"type": "listen", "on": True})
                 self.assertEqual(websocket.receive_json(), {"type": "listening", "on": False, "detail": "All live audio slots are in use"})
             websocket.send_json({"type": "listen", "on": True})

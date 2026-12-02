@@ -135,7 +135,7 @@ class LiveReadyKeeper:
                 continue
             if now < self._retry.get(key, (0.0, RETRY_FIRST_SECONDS))[0]:
                 continue
-            from .api.live_media import mark_camera_fresh
+            from .live_places import mark_camera_fresh
             viewer = SinkViewer()
             # The same freshness mark a viewer's own join would have set up: the stream keeps the first one it was given, which is this one.
             with camera_destination.public_permitted(how.get("allow_public", False)):  # The camera address rule (#474)
