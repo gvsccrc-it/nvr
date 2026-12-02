@@ -11,7 +11,7 @@ The container's health check (`/healthz`) also fails with "Database damaged" whe
 
 The probe is light on purpose, so damage deeper in a table passes it. Since #453 the first part of the NVR that meets such damage while running (a worker, a background loop, a request, or the nightly check) records it in `run/database-damaged.json` beside the database. From then on:
 
-- the health check fails, so the container shows as unhealthy;
+- the health check fails, so the container shows as unhealthy, and its output says why (`unhealthy: Database damaged`): `docker inspect --format '{{json .State.Health}}' <container>` shows the last few, which is how a person or a deploy script tells a damaged database from a new version that does not start (#641);
 - the log carries one line, `THE DATABASE FILE IS DAMAGED`, from each process that met it, and a short reminder every five minutes, not a traceback on every pass;
 - a worker that cannot start because of the damage is tried again every five minutes, not every few seconds. **Recording may be stopped while this lasts**: restore the database as below.
 
