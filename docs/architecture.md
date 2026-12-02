@@ -68,7 +68,7 @@ Beneath those limits sits one on connections themselves (`app/connection_guard.p
 | `cameras` | Camera inventory, stream sources and profiles, credential rotation, audio probing, motion sources. Owns `camera_view`, `insert_camera` and discovery probe bookkeeping. |
 | `onboarding` | ONVIF discovery and candidates, CSV import, reviewed bulk updates. Builds on `cameras`. |
 | `ai_settings` | Per-camera, per-group and runtime person/vehicle detection settings. |
-| `live_media` | Authenticated live video/audio delivery and viewer admission. |
+| `live_media` | Authenticated live video/audio delivery. It asks `app/live_places.py` for a viewer's place (tiles per person, token and wall, streams, compatibility tiles, conversions, audio) and holds no counter or limit of its own. |
 | `live_alarms` | Camera neighbours, the feed of alarms that pop into Live, and video wall sign-in. |
 | `footage` | Segments, coverage, motion and AI events, archive/restore, footage deletion, preservation holds. |
 | `playback` | Synchronized timeline, segment media, snapshots and frame navigation. |

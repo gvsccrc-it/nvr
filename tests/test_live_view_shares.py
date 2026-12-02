@@ -126,6 +126,37 @@ class MjpegTests(ShareCase):
                     os.environ.pop(name, None) if value is None else os.environ.__setitem__(name, value)
 
 
+class RouterHoldsNoPlacesTests(unittest.TestCase):
+    """#686: the places and their limits are in ``app/live_places.py``; the live routes ask it and keep none of their own."""
+
+    def test_the_live_router_has_no_counter_and_reads_no_limit(self):
+        import ast
+        from pathlib import Path
+
+        tree = ast.parse(Path(live_media.__file__).read_text(encoding="utf-8"))
+        kept = [target.id for node in tree.body if isinstance(node, (ast.Assign, ast.AnnAssign))
+                for target in (node.targets if isinstance(node, ast.Assign) else [node.target]) if isinstance(target, ast.Name)]
+        self.assertEqual([name for name in kept if not name.isupper() and name != "router"], [], "module-level state in the live router")
+        limits = [alias.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module == "app.viewing" for alias in node.names]
+        self.assertEqual([name for name in limits if name.startswith("MAX_")], [])
+
+    def test_every_place_taken_is_given_back(self):
+        live_places.forget_all()
+        self.addCleanup(live_places.forget_all)
+        someone = ("person", "1")
+        self.assertIsNone(live_places.admit_live_view("camera", someone, ("camera", "main")))
+        self.assertIsNone(live_places.admit_live_view("camera", someone, mjpeg=True))
+        self.assertTrue(live_places.acquire_live_audio())
+        self.assertEqual(live_places.camera_status("camera")[0], 2)
+        held = live_places.held()
+        self.assertEqual((held["views"], held["audio"], held["by_identity"], held["streams"], held["mjpeg"]), (2, 1, {someone: 2}, {("camera", "main"): 1}, 1))
+        live_places.release_live_view("camera", someone, ("camera", "main"))
+        live_places.release_live_view("camera", someone, mjpeg=True)
+        live_places.release_live_audio()
+        self.assertEqual(live_places.held(), {"views": 0, "audio": 0, "by_identity": {}, "streams": {}, "mjpeg": 0, "mjpeg_by_identity": {}, "conversions": {}})
+        self.assertEqual(live_places.camera_status("camera"), (0, None))
+
+
 class CapacityPlanTests(unittest.TestCase):
     def test_the_capacity_planner_counts_at_most_one_persons_share_of_tiles(self):
         rows = [capacity.Row(name="Many", count=100)]

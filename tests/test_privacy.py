@@ -295,7 +295,7 @@ class LiveRouteTests(PrivacyCase):
 
     def test_masked_live_viewers_count_against_the_slot_limit(self):
         self.mask()
-        with patch("app.api.live_places.MAX_LIVE_VIEWERS", 0):
+        with patch("app.live_places.MAX_LIVE_VIEWERS", 0):
             with self.client.websocket_connect(f"/api/cameras/{self.camera_id}/live/stream") as socket:
                 self.assertEqual(socket.receive_json()["type"], "busy")
             self.assertEqual(self.client.get(f"/api/cameras/{self.camera_id}/live").status_code, 503)
