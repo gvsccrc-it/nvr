@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app import heavy, rule_actions
+from app.alarms import event_track
 from app.principal import Administrator
 from app.rules import Rule, replay
 from app.scheduling import validate_schedule
@@ -411,5 +412,6 @@ def list_rule_events(
     for row in rows:
         item = dict(row)
         item["box"] = json.loads(item.pop("box_json"))
+        item["track_id"] = event_track(item)  # A person's later fall is kept under their track and its moment; the list names the track (#696)
         events.append(item)
     return {"events": events}

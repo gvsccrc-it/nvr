@@ -80,6 +80,14 @@ CEILING_A_MINUTE = 10  # Alarms of one rule on one camera
 CEILING_AN_HOUR = 60
 SUMMARY_EVERY = timedelta(minutes=10)
 NEVER_HELD_BACK = {"fall"}
+# An event row is one for a rule and a track (the table's own rule). A person can fall again, so a later fall by the same track is
+# written under the track followed by this mark and the fall's time (``rules._fire_event``, #696); ``track_of`` gives the track back.
+AGAIN_MARK = "~"
+
+
+def track_of(event_track: str | None) -> str | None:
+    """The object an event row is about: its track, without the mark a later event by the same object carries."""
+    return event_track.split(AGAIN_MARK, 1)[0] if event_track else event_track
 
 
 def _over_ceiling(db: sqlite3.Connection, event: sqlite3.Row, occurred: datetime) -> bool:
@@ -140,6 +148,15 @@ def _ceiling_cleared(db: sqlite3.Connection, event: sqlite3.Row, occurred: datet
         _summary_alarm(db, event, occurred - timedelta(milliseconds=1), int(state["held_back"]) - 1)
 
 
+AGAIN_KINDS = {"fall"}
+
+
+def event_track(event: Any) -> str | None:
+    """The object a rule event is about, for whoever looks it up (an alarm, a PTZ follow, the list of events): the person's own track for
+    every one of their falls. Other kinds' rows hold their track, or their own key, as written."""
+    return track_of(event["track_id"]) if event["condition_type"] in AGAIN_KINDS else event["track_id"]
+
+
 def create_alarm(db: sqlite3.Connection, rule_event_id: str, *, late: bool = False) -> str | None:
     """Raise the alarm for a rule event, inside the caller's transaction. None when the rule is over its ceiling on this camera (#514): the
     event stays recorded, no alarm is raised and nothing is sent.
@@ -161,7 +178,7 @@ def create_alarm(db: sqlite3.Connection, rule_event_id: str, *, late: bool = Fal
     db.execute(
         "INSERT INTO alarms(id,rule_event_id,rule_id,rule_name,camera_id,track_id,label,condition_type,occurred_at,box_json,clip_starts_at,clip_ends_at,created_at,updated_at,maintenance_window_id,maintenance_name) "
         "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (alarm_id, event["id"], event["rule_id"], event["rule_name"], event["camera_id"], event["track_id"], event["label"], event["condition_type"],
+        (alarm_id, event["id"], event["rule_id"], event["rule_name"], event["camera_id"], event_track(event), event["label"], event["condition_type"],
          occurred.isoformat(), event["box_json"], (occurred - CLIP_BEFORE).isoformat(), (occurred + CLIP_AFTER).isoformat(), stamp, stamp,
          window["id"] if window else None, window["name"] if window else None),
     )

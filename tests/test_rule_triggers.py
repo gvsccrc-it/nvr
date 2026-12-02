@@ -12,6 +12,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from app import alarms as alarms_module
 from app import falls, rules
 from app.store import connect, initialize
 
@@ -280,6 +281,66 @@ class FallTests(Shared, TriggerCase):
         self.assertEqual((row["label"], row["condition_type"], json.loads(row["box_json"]), row["track_id"]), ("fall", "fall", BOX, "track-2"))
         first = self.in_test()[0]
         self.assertEqual((first["label"], first["box"], first["track_id"]), ("fall", BOX, "track-2"))
+
+
+class FallAgainTests(TriggerCase):
+    """#696: a person who falls, gets up and falls again is one track falling twice. The second fall raised no alarm, because an event row
+    is one for a rule and a track; the rule's test showed both."""
+    kind = "fall"
+
+    def happen(self, db, camera, when, number, track="one-person"):
+        falls.record_fall(db, camera, track, when, 4.0, BOX)
+
+    def test_each_fall_by_the_same_person_raises_its_own_alarm_once_the_quiet_time_has_passed(self):
+        self.play()
+        self.assertEqual(self.live(), EXPECTED)
+        self.assertEqual(self.alarms(), EXPECTED)
+        self.assertEqual([event["occurred_at"] for event in self.in_test()], EXPECTED)  # Live and the rule's test agree
+
+    def test_without_a_quiet_time_every_fall_is_an_alarm(self):
+        every = self.add_rule(cooldown=0)
+        self.play()
+        expected = [at(seconds).isoformat() for seconds, camera, _ in SCENE if camera == "watched" and seconds >= STARTS]
+        self.assertEqual(self.alarms(every), expected)
+        self.assertEqual([event["occurred_at"] for event in self.in_test(every)], expected)
+
+    def test_every_alarm_still_names_the_persons_track(self):
+        self.play()
+        with connect() as db:
+            tracks = [row[0] for row in db.execute("SELECT track_id FROM alarms WHERE rule_id=? ORDER BY occurred_at", (self.rule_id,))]
+            keys = [row[0] for row in db.execute("SELECT track_id FROM rule_events WHERE rule_id=? ORDER BY occurred_at", (self.rule_id,))]
+        self.assertEqual(tracks, ["one-person"] * 3)  # What playback, the push picture and a PTZ follow look the person up by
+        self.assertEqual(len(set(keys)), 3)  # Each fall is its own event
+        self.assertEqual(keys[0], "one-person")  # The first as it always was
+        self.assertEqual([alarms_module.track_of(key) for key in keys], ["one-person"] * 3)
+
+    def test_whoever_looks_an_event_up_is_given_the_persons_track(self):
+        self.play()
+        with connect() as db:
+            rows = db.execute("SELECT track_id,condition_type FROM rule_events WHERE rule_id=? ORDER BY occurred_at", (self.rule_id,)).fetchall()
+        self.assertEqual([alarms_module.event_track(row) for row in rows], ["one-person"] * 3)
+        # Other kinds' rows are handed on as written, whatever they hold
+        self.assertEqual(alarms_module.event_track({"track_id": "external-a~b-cam", "condition_type": "external_event"}), "external-a~b-cam")
+        self.assertIsNone(alarms_module.event_track({"track_id": None, "condition_type": "fall"}))
+
+    def test_a_later_fall_told_twice_is_one_alarm_too(self):
+        every = self.add_rule(cooldown=0)
+        with connect() as db:
+            rules.fire_fall(db, "watched", "one-person", at(40), BOX)
+            for _ in range(2):
+                rules.fire_fall(db, "watched", "one-person", at(200), BOX)
+        self.assertEqual(self.alarms(every), [at(40).isoformat(), at(200).isoformat()])
+
+    def test_the_same_fall_told_twice_is_still_one_alarm(self):
+        every = self.add_rule(cooldown=0)
+        with connect() as db:
+            for _ in range(2):
+                rules.fire_fall(db, "watched", "one-person", at(40), BOX)
+        self.assertEqual(self.alarms(every), [at(40).isoformat()])
+
+    def test_a_vehicle_and_a_watched_face_still_fire_a_rule_once_a_track(self):
+        self.assertFalse(rules._PLATE.again or rules._FACE.again)
+        self.assertTrue(rules._FALL.again)
 
 
 if __name__ == "__main__":

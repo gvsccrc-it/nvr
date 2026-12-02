@@ -49,7 +49,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
 
 from . import detection_thinning, occupancy
-from .alarms import PLATE_LABEL_PREFIX, create_alarm
+from .alarms import AGAIN_MARK, PLATE_LABEL_PREFIX, create_alarm
 from .scheduling import mode_at
 from .store import connect
 from app.clock import parse as _parse
@@ -629,9 +629,11 @@ class _EventKind:
     kept: Callable[[sqlite3.Connection, str, str], list[dict[str, Any]]]
     asks_kept: Callable[[sqlite3.Connection, Rule], Callable[[dict[str, Any]], bool]]
     once_a_track: bool = False  # One object fires a rule once, however often it is read or seen
+    again: bool = False  # The same object can do it again (a person falls twice): a later event by its track is an event of its own (#696)
 
 
 QUIET_SQL = "SELECT 1 FROM rule_events WHERE rule_id=? AND camera_id=? AND occurred_at>? AND occurred_at<? LIMIT 1"
+SAME_MOMENT_SQL = "SELECT 1 FROM rule_events WHERE rule_id=? AND track_id=? AND occurred_at=? LIMIT 1"
 EVENT_SQL = "INSERT OR IGNORE INTO rule_events(id,rule_id,rule_name,camera_id,track_id,detection_id,label,condition_type,occurred_at,box_json) VALUES(?,?,?,?,?,?,?,?,?,?)"
 
 
@@ -648,8 +650,13 @@ def _fire_event(db: sqlite3.Connection, kind: _EventKind, camera_id: str, at: da
             continue
         event_id = str(uuid.uuid4())
         # OR IGNORE: one event for a rule and a track (the table's own rule), so an object read or seen again fires nothing more
-        if db.execute(EVENT_SQL, (event_id, rule.id, rule.name, camera_id, kind.track(event, event_id), None, kind.label(event), kind.condition_type, at.isoformat(),
-                                  kind.box(event))).rowcount:
+        track = kind.track(event, event_id)
+        row = (rule.name, camera_id, None, kind.label(event), kind.condition_type, at.isoformat(), kind.box(event))
+        written = db.execute(EVENT_SQL, (event_id, rule.id, row[0], row[1], track, *row[2:])).rowcount
+        if not written and kind.again and not db.execute(SAME_MOMENT_SQL, (rule.id, track, at.isoformat())).fetchone():
+            # The same object, at another moment: its own event, under the track and the moment (the same moment told twice stays one)
+            written = db.execute(EVENT_SQL, (event_id, rule.id, row[0], row[1], f"{track}{AGAIN_MARK}{int(at.timestamp() * 1000)}", *row[2:])).rowcount
+        if written:
             create_alarm(db, event_id)
             fired += 1
     return fired
@@ -770,12 +777,11 @@ def _kept_fall(db: sqlite3.Connection, start: str, end: str) -> list[dict[str, A
             for row in rows]
 
 
-# A rule's test shows every kept fall. Live, a second fall by the same track writes no event and raises no alarm: the event row is one
-# for a rule and a track. That difference is as it was before this code was shared, and is #696's to settle.
+# A person can fall again: each fall by the same track is an event and an alarm of its own, the rule's quiet time allowing (#696).
 _FALL = _EventKind(
     "fall", asks=lambda db, rule, event: True,
     track=lambda event, event_id: event["track_id"], label=lambda event: "fall", box=lambda event: json.dumps(event["box"], separators=(",", ":")),
-    kept=_kept_fall, asks_kept=lambda db, rule: lambda row: True)
+    kept=_kept_fall, asks_kept=lambda db, rule: lambda row: True, again=True)
 
 
 def fire_fall(db: sqlite3.Connection, camera_id: str, track_id: str, at: datetime, box: dict[str, float]) -> int:
