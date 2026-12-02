@@ -33,7 +33,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
-import hmac
 import json
 import logging
 import os
@@ -51,7 +50,7 @@ from typing import Any
 
 import httpx
 
-from . import audit, backup, data_disk, disk_room, failover_link
+from . import audit, backup, data_disk, disk_room, failover_link, signed
 from .credentials import decrypt, encrypt, key_path
 from .failover_link import CertificateMismatch, pinned_transport
 from .incidents import sync_incident
@@ -162,8 +161,7 @@ def _message(timestamp: str, method: str, path: str, body: bytes) -> bytes:
 NONCE_HEADER, SIGNATURE_2_HEADER = "X-Failover-Nonce", "X-Failover-Signature-2"
 
 
-def _hmac(secret: str, message: bytes) -> str:
-    return hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
+_hmac = signed.mac
 
 
 def sign(secret: str, method: str, path: str, body: bytes = b"", timestamp: int | None = None, nonce: str | None = None) -> dict[str, str]:
@@ -183,8 +181,7 @@ def _with_nonce(message: bytes, nonce: str) -> bytes:
 
 def _problem(expected: str, signature: str | None, timestamp: str | None, now: float | None) -> str | None:
     """None when ``signature`` is ``expected`` and fresh; otherwise "signature" or, for a signature that is right but out of time, "clock:<seconds>"."""
-    # As bytes: comparing text raises on a signature that holds a character outside ASCII, and a header can (#681; #371 for inbound events)
-    if not signature or not signature.startswith("sha256=") or not hmac.compare_digest(signature.encode("utf-8", "surrogatepass"), expected.encode("ascii")):
+    if not signed.same(signature, expected):  # Compared as bytes (#681)
         return "signature"
     difference = (time.time() if now is None else now) - int(timestamp or 0)
     return f"clock:{round(difference)}" if abs(difference) > SIGNATURE_WINDOW_SECONDS else None
@@ -246,7 +243,7 @@ def sign_answer(secret: str, path: str, body: bytes, request_signature: str, tim
     answers were not, so anything able to alter the traffic between the two NVRs could answer a renewal "not granted" and stop the
     primary recording. The request's own signature is part of what is signed, so an old answer cannot be replayed to a new request."""
     stamp = str(int(time.time()) if timestamp is None else timestamp)
-    digest = hmac.new(secret.encode("utf-8"), _message(stamp, "ANSWER", path, body) + b"\n" + request_signature.encode("utf-8", "replace"), hashlib.sha256).hexdigest()
+    digest = _hmac(secret, _message(stamp, "ANSWER", path, body) + b"\n" + request_signature.encode("utf-8", "replace"))
     return {"X-Failover-Timestamp": stamp, "X-Failover-Signature": f"sha256={digest}"}
 
 

@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from . import camera_destination, delivery_queue, email_outbox, mqtt, ms_mail
-from .alarms import label_text
+from .alarms import event_track, label_text
 from .credentials import decrypt, encrypt
 from .store import connect
 from .webhooks import Pinned, pin_target_url, signed_headers, validate_target_url
@@ -368,7 +368,7 @@ async def _ptz_track(payload: dict[str, Any]) -> tuple[int | None, str | None, b
 
     def lookup() -> tuple[Any, int | None]:
         with connect() as db:
-            event = db.execute("SELECT camera_id,track_id,rule_id FROM rule_events WHERE id=?", (payload["event_id"],)).fetchone()
+            event = db.execute("SELECT camera_id,track_id,rule_id,condition_type FROM rule_events WHERE id=?", (payload["event_id"],)).fetchone()
             return event, (ptz_tracking.lease_user_for_rule(db, event["rule_id"]) if event is not None else None)
 
     event, user_id = await asyncio.to_thread(lookup)
@@ -377,7 +377,7 @@ async def _ptz_track(payload: dict[str, Any]) -> tuple[int | None, str | None, b
     if user_id is None:
         return None, "ptz_no_user", False
     try:
-        await ptz_tracking.start(event["camera_id"], event["track_id"], user_id, source="rule", rule_id=event["rule_id"])
+        await ptz_tracking.start(event["camera_id"], event_track(event), user_id, source="rule", rule_id=event["rule_id"])
     except ptz_tracking.TrackingRefused as exc:
         return None, f"ptz_{exc.code}", False
     return None, None, False
