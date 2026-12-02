@@ -124,20 +124,20 @@ class KeeperTests(Case):
         asyncio.run(go())
 
     def test_a_viewer_joining_a_held_stream_sees_the_cameras_live_status_kept_fresh(self):
-        from app.api import live_media
+        from app import live_places
 
         async def go():
             self.camera("a", "Alpha")
             hub, keeper = self.keeper()
             key, how = self.wanted()[0]
             keeper.apply("all", [(key, how)], now=0.0)
-            self.assertTrue(live_media._acquire_live_view("a"))  # What a viewer's connection does first
+            self.assertTrue(live_places.acquire_live_view("a"))  # What a viewer's connection does first
             try:
-                self.assertIsNone(live_media._live_camera_status["a"]["last_frame_at"])
+                self.assertIsNone(live_places.camera_status("a")[1])
                 hub.streams[key].on_fragment()  # A frame goes out on the stream the keeper started
-                self.assertIsNotNone(live_media._live_camera_status["a"]["last_frame_at"])
+                self.assertIsNotNone(live_places.camera_status("a")[1])
             finally:
-                live_media._release_live_view("a")
+                live_places.release_live_view("a")
         asyncio.run(go())
 
     def test_a_held_stream_is_not_closed_when_the_last_viewer_leaves(self):

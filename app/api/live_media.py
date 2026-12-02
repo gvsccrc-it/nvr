@@ -6,7 +6,6 @@ from app.child_env import child_environment
 import asyncio
 import json
 import shutil
-import threading
 import time
 from datetime import datetime, timezone
 from dataclasses import dataclass
@@ -15,8 +14,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 
-from app.viewing import MAX_LIVE_AUDIO_LISTENERS, MAX_LIVE_STREAMS, MAX_LIVE_TRANSCODES, MAX_LIVE_VIEWERS, MAX_LIVE_VIEWERS_WALL, MAX_MJPEG, MAX_MJPEG_EACH
-from app import live_variant
+from app import live_places, live_variant
 from app.live_hub import LiveHub, Viewer
 from app.processes import end_process
 from app.principal import Administrator, CurrentUser, current_user, requires_scope
@@ -26,176 +24,6 @@ from app.credentials import decrypt
 from app.camera_stream import safe_stream_url
 
 router = APIRouter()
-
-
-_live_view_lock = threading.Lock()
-_live_view_count = 0
-_live_audio_count = 0
-_live_camera_status: dict[str, dict[str, object]] = {}
-# H.265 conversions in use: stream key -> viewers. A viewer joining a conversion that is running costs nothing more; a new one needs a free place.
-_transcodes: dict[tuple[str, ...], int] = {}
-
-
-def live_counts() -> tuple[int, int]:
-    """Live video streams and audio listeners being served right now."""
-    with _live_view_lock:
-        return _live_view_count, _live_audio_count
-
-
-def transcode_counts(hub: LiveHub | None = None) -> tuple[int, int]:
-    """Re-encodes (H.265 conversions and masked streams, #488) with viewers, and the viewers they serve. Given the hub, the first number is every conversion
-    running, including one that is closing because its last viewer has just left."""
-    with _live_view_lock:
-        watched, viewers = set(_transcodes), sum(_transcodes.values())
-    return len(watched | {stream.key for stream in hub.conversions()} if hub is not None else watched), viewers
-
-
-def _converts(variant: Any) -> bool:
-    """Whether a live stream is re-encoded here: an H.265 conversion, or the NVR's privacy mask drawn in."""
-    return bool(variant.transcode or variant.video_filter)
-
-
-def _count_transcode(key: tuple[str, ...], limit: int) -> bool:
-    with _live_view_lock:
-        if key not in _transcodes and len(_transcodes) >= limit:
-            return False
-        _transcodes[key] = _transcodes.get(key, 0) + 1
-        return True
-
-
-async def _acquire_transcode(key: tuple[str, ...], hub: LiveHub) -> bool:
-    """A place for a viewer of the conversion with this stream key. Joining one that is running costs nothing more; a new one needs a free
-    place among ``MAX_LIVE_TRANSCODES``, counting conversions that are still running after their last viewer left. Those are closed to
-    make room, so the number running never passes the limit (#344)."""
-    while True:
-        running = hub.conversions()
-        if any(stream.key == key for stream in running) or len(running) < MAX_LIVE_TRANSCODES:
-            # The place is taken in the same step as the look, with nothing awaited between: two viewers cannot both take the last one.
-            return _count_transcode(key, MAX_LIVE_TRANSCODES)
-        unwatched = [stream for stream in running if not stream.viewers]
-        if not unwatched:
-            return False
-        await hub.evict(unwatched[0])
-
-
-def _release_transcode(key: tuple[str, ...]) -> None:
-    with _live_view_lock:
-        if key in _transcodes:
-            _transcodes[key] -= 1
-            if _transcodes[key] <= 0:
-                del _transcodes[key]
-
-
-# Live-view places held, by identity and by stream (#487). A place is (identity, stream key or None for MJPEG).
-_places_by_identity: dict[tuple[str, str], int] = {}
-_viewers_by_stream: dict[tuple[str, ...], int] = {}
-_mjpeg_by_identity: dict[tuple[str, str], int] = {}
-_mjpeg_count = 0
-
-
-def identity_of(user: Any) -> tuple[str, str]:
-    """Whose share of live view a viewer uses: a video wall, an API token and a person signed in are each their own (#487)."""
-    if getattr(user, "wall", False):
-        return ("wall", str(user.token_id))
-    if getattr(user, "token_id", None):
-        return ("token", str(user.token_id))
-    return ("person", str(user["id"]))
-
-
-def _share_of(identity: tuple[str, str]) -> int:
-    return MAX_LIVE_VIEWERS_WALL if identity[0] == "wall" else MAX_LIVE_VIEWERS
-
-
-def _refusal_of(identity: tuple[str, str], stream_key: tuple[str, ...], mjpeg: bool) -> str | None:
-    """Why this identity may not have one more live tile now, or None. Called under the lock."""
-    share = _share_of(identity)
-    if _places_by_identity.get(identity, 0) >= share:
-        who = {"wall": "this video wall has", "token": "this API token has"}.get(identity[0], "you have")
-        return f"Live view limit reached: {who} {share} live tiles open already; close one and retry"
-    if mjpeg:  # A compatibility (MJPEG) tile: an encode of its own
-        if _mjpeg_by_identity.get(identity, 0) >= MAX_MJPEG_EACH:
-            return f"Compatibility video limit reached: {MAX_MJPEG_EACH} compatibility-mode tiles are open for you already; close one and retry"
-        if _mjpeg_count >= MAX_MJPEG:
-            return f"Compatibility video limit reached: the server is encoding {MAX_MJPEG} compatibility-mode tiles, the most it allows; try again shortly"
-    elif stream_key not in _viewers_by_stream and len(_viewers_by_stream) >= MAX_LIVE_STREAMS:
-        # A stream someone is already watching costs nothing new; a new one needs room among the server's streams
-        return f"Server live view limit reached: {MAX_LIVE_STREAMS} camera streams are open, the most this server allows; try again shortly"
-    return None
-
-
-def _acquire_live_view(camera_id: str, identity: tuple[str, str] = ("person", "?"), stream_key: tuple[str, ...] | None = None, mjpeg: bool = False) -> bool:
-    """Whether a live-view place was taken (``_admit_live_view`` says why not)."""
-    return _admit_live_view(camera_id, identity, stream_key, mjpeg) is None
-
-
-def _admit_live_view(camera_id: str, identity: tuple[str, str] = ("person", "?"), stream_key: tuple[str, ...] | None = None, mjpeg: bool = False) -> str | None:
-    """A live-view place, or why there is none (#487). ``stream_key`` is the shared stream a WebSocket viewer joins (the camera itself when
-    not given); ``mjpeg`` a compatibility tile, which shares nothing."""
-    global _live_view_count, _mjpeg_count
-    key = stream_key or (camera_id,)
-    with _live_view_lock:
-        refusal = _refusal_of(identity, key, mjpeg)
-        if refusal is not None:
-            return refusal
-        _live_view_count += 1
-        _places_by_identity[identity] = _places_by_identity.get(identity, 0) + 1
-        if mjpeg:
-            _mjpeg_by_identity[identity] = _mjpeg_by_identity.get(identity, 0) + 1
-            _mjpeg_count += 1
-        else:
-            _viewers_by_stream[key] = _viewers_by_stream.get(key, 0) + 1
-        status_data = _live_camera_status.setdefault(camera_id, {"viewers": 0, "last_frame_at": None})
-        status_data["viewers"] = int(status_data["viewers"]) + 1
-        return None
-
-
-def _take_one(table: dict, key: Any) -> None:
-    left = table.get(key, 0) - 1
-    if left > 0:
-        table[key] = left
-    else:
-        table.pop(key, None)
-
-
-def mark_camera_fresh(camera_id: str) -> None:
-    """A frame of the camera's live stream just went out: what the live status reports as fresh. Streams held ready (``app/live_ready.py``) call this too, so a viewer
-    who joins one finds its status current."""
-    with _live_view_lock:
-        status_data = _live_camera_status.get(camera_id)
-        if status_data:
-            status_data["last_frame_at"] = datetime.now(timezone.utc).isoformat()
-
-
-def _release_live_view(camera_id: str, identity: tuple[str, str] = ("person", "?"), stream_key: tuple[str, ...] | None = None, mjpeg: bool = False) -> None:
-    global _live_view_count, _mjpeg_count
-    with _live_view_lock:
-        _live_view_count = max(0, _live_view_count - 1)
-        _take_one(_places_by_identity, identity)
-        if mjpeg:
-            _mjpeg_count = max(0, _mjpeg_count - 1)
-            _take_one(_mjpeg_by_identity, identity)
-        else:
-            _take_one(_viewers_by_stream, stream_key or (camera_id,))
-        status_data = _live_camera_status.get(camera_id)
-        if status_data:
-            status_data["viewers"] = max(0, int(status_data["viewers"]) - 1)
-            if not status_data["viewers"]:
-                _live_camera_status.pop(camera_id, None)
-
-
-def _acquire_live_audio() -> bool:
-    global _live_audio_count
-    with _live_view_lock:
-        if _live_audio_count >= MAX_LIVE_AUDIO_LISTENERS:
-            return False
-        _live_audio_count += 1
-        return True
-
-
-def _release_live_audio() -> None:
-    global _live_audio_count
-    with _live_view_lock:
-        _live_audio_count = max(0, _live_audio_count - 1)
 
 
 @router.get("/api/system/live-startup")
@@ -216,10 +44,7 @@ def live_view_status(camera_id: str, _: CurrentUser) -> dict[str, object]:
             raise HTTPException(status_code=404, detail="Camera not found")
         if camera["archived_at"]:
             raise HTTPException(status_code=410, detail="Camera is archived")
-    with _live_view_lock:
-        active = _live_camera_status.get(camera_id)
-        count = int(active["viewers"]) if active else 0
-        last_frame_at = active["last_frame_at"] if active else None
+    count, last_frame_at = live_places.camera_status(camera_id)
     fresh = False
     if last_frame_at:
         try:
@@ -249,13 +74,13 @@ def live_camera_audio(
     executable = shutil.which("ffmpeg")
     if not executable:
         raise HTTPException(status_code=503, detail="Live audio transcoding is unavailable")
-    if not _acquire_live_audio():
+    if not live_places.acquire_live_audio():
         raise HTTPException(status_code=503, detail="The live-audio listener is already in use; close it before listening to another camera")
     try:
         source = decrypt(camera["stream_url_ciphertext"])
         safe_stream_url(source)
     except (RuntimeError, ValueError) as exc:
-        _release_live_audio()
+        live_places.release_live_audio()
         raise HTTPException(status_code=503, detail="Camera stream configuration is unavailable") from exc
 
     # Re-checked every second, as video is: a listener who signs out, is disabled, loses the camera or whose token is revoked stops
@@ -303,7 +128,7 @@ def live_camera_audio(
                 upcoming.cancel()
                 await asyncio.gather(upcoming, return_exceptions=True)
             await end_process(process, 3)
-            _release_live_audio()
+            live_places.release_live_audio()
             watching.close()
 
     return StreamingResponse(stream(), media_type="audio/mpeg", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
@@ -360,10 +185,7 @@ async def _mjpeg_frames(camera_id: str, source: str, quality: str, zones: list |
                     break
                 frame = bytes(buffer[start:end + 2])
                 del buffer[:end + 2]
-                with _live_view_lock:
-                    status_data = _live_camera_status.get(camera_id)
-                    if status_data:
-                        status_data["last_frame_at"] = datetime.now(timezone.utc).isoformat()
+                live_places.mark_camera_fresh(camera_id)
                 yield b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(frame)).encode() + b"\r\n\r\n" + frame + b"\r\n"
     finally:
         await end_process(process, 3)
@@ -390,15 +212,15 @@ def live_camera(
     guard = privacy.StreamGuard(user, camera_id, unmasked, trust_version=privacy.trust_version(camera_id))
     if not shutil.which("ffmpeg"):
         raise HTTPException(status_code=503, detail="Live video transcoding is unavailable")
-    identity = identity_of(user)
-    refusal = _admit_live_view(camera_id, identity, mjpeg=True)  # A compatibility tile: its own encode, limited per person and in all (#487)
+    identity = live_places.identity_of(user)
+    refusal = live_places.admit_live_view(camera_id, identity, mjpeg=True)  # A compatibility tile: its own encode, limited per person and in all (#487)
     if refusal is not None:
         raise HTTPException(status_code=503, detail=refusal)
     source = decrypt(camera["live_substream_url_ciphertext"] or camera["stream_url_ciphertext"]) if quality == "low" else decrypt(camera["stream_url_ciphertext"])
     try:
         safe_stream_url(source)
     except ValueError as exc:
-        _release_live_view(camera_id, identity, mjpeg=True)
+        live_places.release_live_view(camera_id, identity, mjpeg=True)
         raise HTTPException(status_code=503, detail="Camera stream configuration is invalid") from exc
 
     async def stream():
@@ -429,7 +251,7 @@ def live_camera(
                 upcoming.cancel()  # Inside the frame reader, which ends FFmpeg as it unwinds
                 await asyncio.gather(upcoming, return_exceptions=True)
             await frames.aclose()
-            _release_live_view(camera_id, identity, mjpeg=True)
+            live_places.release_live_view(camera_id, identity, mjpeg=True)
             watching.close()
 
     return StreamingResponse(stream(), media_type="multipart/x-mixed-replace; boundary=frame", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
@@ -519,13 +341,13 @@ def _source_for(camera: Any, variant: Any, fallback: str) -> "str | _Refusal":
 async def _take_places(camera_id: str, variant: Any, conversion_key: tuple[str, ...], hub: LiveHub, identity: tuple[str, str] = ("person", "?")) -> _Refusal | None:
     """A live-view place for this viewer and, for a converted stream, a conversion place; None when both are taken. Nothing is kept when
     either is refused. The refusal says which limit and whose (#487)."""
-    refusal = _admit_live_view(camera_id, identity, conversion_key)
+    refusal = live_places.admit_live_view(camera_id, identity, conversion_key)
     if refusal is not None:
         return _Refusal(CLOSE_BUSY, {"type": "busy", "detail": refusal})
     # A masked stream is re-encoded as an H.265 conversion is, and shares its limit (#488). At the limit the viewer is refused: a masked camera
     # is never shown unmasked to get round it.
-    if _converts(variant) and not await _acquire_transcode(conversion_key, hub):
-        _release_live_view(camera_id, identity, conversion_key)
+    if live_places.converts(variant) and not await live_places.acquire_transcode(conversion_key, hub):
+        live_places.release_live_view(camera_id, identity, conversion_key)
         return _Refusal(CLOSE_BUSY, {"type": "busy", "detail": "All video conversion slots are in use; close another converted or masked view and retry"})
     return None
 
@@ -550,16 +372,16 @@ class _LiveViewer:
     def offer_audio(self, has_audio: bool) -> None:
         """Audio is offered only when the stream really carries a track."""
         if self.listening and not has_audio:
-            _release_live_audio()
+            live_places.release_live_audio()
             self.listening = False
         self.include_audio = has_audio
 
     def listen(self, wanted: bool) -> str | None:
         """Unmuting claims one of the audio slots; muting returns it. Says why the viewer is not listening, when they asked to."""
         if wanted and not self.listening:
-            self.listening = self.include_audio and _acquire_live_audio()
+            self.listening = self.include_audio and live_places.acquire_live_audio()
         elif not wanted and self.listening:
-            _release_live_audio()
+            live_places.release_live_audio()
             self.listening = False
         return None if self.listening or not wanted else ("This camera's audio is not enabled" if not self.include_audio else "All live audio slots are in use")
 
@@ -569,10 +391,10 @@ class _LiveViewer:
             self.getter.cancel()
         self.hub.leave(self.stream, self.viewer)
         if self.listening:
-            _release_live_audio()
+            live_places.release_live_audio()
         if self.transcode_key is not None:
-            _release_transcode(self.transcode_key)
-        _release_live_view(self.camera_id, self.identity, self.stream_key)
+            live_places.release_transcode(self.transcode_key)
+        live_places.release_live_view(self.camera_id, self.identity, self.stream_key)
 
 
 async def _start_viewing(session: _LiveViewer, variant: Any, fallback: str) -> bool:
@@ -709,24 +531,24 @@ async def live_stream(
         return
     hub: LiveHub = websocket.app.state.live_hub
     conversion_key = live_variant.key_of(camera_id, variant, source)  # A conversion is counted by the stream that does it
-    identity = identity_of(principal)
+    identity = live_places.identity_of(principal)
     refused = await _take_places(camera_id, variant, conversion_key, hub, identity)
     if refused is not None:
         await _refuse(websocket, refused.code, refused.message)
         return
     guard.carries_audio = variant.include_audio  # Its audio being turned off ends this stream; the viewer reconnects to video alone (#489)
-    listening = audio and variant.include_audio and _acquire_live_audio()
+    listening = audio and variant.include_audio and live_places.acquire_live_audio()
     viewer = Viewer()
 
     def mark_fresh() -> None:
-        mark_camera_fresh(camera_id)
+        live_places.mark_camera_fresh(camera_id)
 
     joined_running = (running := hub.streams.get(conversion_key)) is not None and running.ready.is_set() and not running.failed
     with camera_destination.public_permitted(camera_destination.camera_allows_public(camera)):  # The camera address rule (#474)
         stream = hub.join(conversion_key, source, variant.include_audio, viewer, mark_fresh, variant.video_filter, variant.transcode, variant.hevc_copy)
     wait: dict[str, object] = {"camera_id": camera_id, "at": datetime.now(timezone.utc).isoformat(), "profile": variant.profile, "mode": variant.mode,
                                "joined_running": joined_running}
-    session = _LiveViewer(websocket, camera_id, hub, stream, viewer, conversion_key if _converts(variant) else None, listening, variant.include_audio,
+    session = _LiveViewer(websocket, camera_id, hub, stream, viewer, conversion_key if live_places.converts(variant) else None, listening, variant.include_audio,
                           asyncio.create_task(websocket.receive()), identity=identity, stream_key=conversion_key)
     watching = viewing_audit.LiveSession(principal.id, camera_id, quality)
     try:
