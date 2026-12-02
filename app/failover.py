@@ -50,7 +50,7 @@ from typing import Any
 
 import httpx
 
-from . import audit, backup, disk_room, failover_link, signed
+from . import audit, backup, data_disk, disk_room, failover_link, signed
 from .credentials import decrypt, encrypt, key_path
 from .failover_link import CertificateMismatch, pinned_transport
 from .incidents import sync_incident
@@ -734,7 +734,7 @@ def apply_configuration(archive: Path) -> dict[str, Any]:
         return _mirror(work_dir / "nvr.sqlite3", manifest)
 
 
-WORK_PREFIX = ".failover-"
+WORK_PREFIX = data_disk.FAILOVER_WORK_PREFIX
 
 
 def remove_leftovers() -> int:
