@@ -39,7 +39,12 @@ WALK_LIMIT = 200_000  # Files counted in one breakdown at most; a larger folder 
 REMIND_SECONDS = 3600.0
 LEFTOVERS_LISTED = 20
 
-TEMPORARY_PREFIXES = (".backup-", ".restore-", ".verify-", ".failover-", ".nvr-write-check-", "credentials-")
+# The one list of working folders made beside the database (#683). Each writer takes its names from here, so a folder cannot be made
+# that this page does not count as temporary: a backup, a restore and a check of a backup (cleared by ``backup.remove_leftovers``), and a
+# standby's sync (``failover.remove_leftovers``). Each holds an unencrypted copy of the database or the configuration while in use.
+BACKUP_WORK_PREFIXES = (".backup-", ".restore-", ".verify-")
+FAILOVER_WORK_PREFIX = ".failover-"
+TEMPORARY_PREFIXES = (*BACKUP_WORK_PREFIXES, FAILOVER_WORK_PREFIX, ".nvr-write-check-", "credentials-")
 TEMPORARY_SUFFIXES = (".part", ".partial", "-journal")
 
 
