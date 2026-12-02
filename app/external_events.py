@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import hmac
 import json
 import logging
 import re
@@ -23,7 +22,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from . import mqtt, rule_actions, rules
+from . import mqtt, rule_actions, rules, signed
 from .credentials import decrypt, encrypt
 from .store import connect
 from app.clock import now as _now, parse as _parse
@@ -73,8 +72,7 @@ def label(type_: str) -> str:
 def sign(secret: str, body: bytes, timestamp: int | None = None) -> dict[str, str]:
     """The headers a sender adds: the timestamp (seconds) and ``sha256=`` of HMAC-SHA256 over "<timestamp>.<body>" with the source's secret."""
     stamp = str(int(time.time()) if timestamp is None else timestamp)
-    digest = hmac.new(secret.encode("utf-8"), stamp.encode("ascii") + b"." + body, hashlib.sha256).hexdigest()
-    return {"X-NVR-Timestamp": stamp, "X-NVR-Signature": f"sha256={digest}"}
+    return {"X-NVR-Timestamp": stamp, "X-NVR-Signature": f"{signed.PREFIX}{signed.mac(secret, signed.stamped_body(stamp, body))}"}
 
 
 def verify_signature(secret: str, body: bytes, timestamp: str | None, signature: str | None, now: float | None = None) -> bool:
@@ -87,8 +85,7 @@ def verify_signature(secret: str, body: bytes, timestamp: str | None, signature:
         return False
     if abs((time.time() if now is None else now) - stamp) > SIGNATURE_WINDOW_SECONDS:
         return False
-    expected = hmac.new(secret.encode("utf-8"), timestamp.encode("ascii", errors="replace") + b"." + body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(signature[7:].encode("utf-8", "surrogatepass"), expected.encode("ascii"))  # As bytes: comparing text raises on a non-ASCII signature (#371)
+    return signed.same(signature, signed.PREFIX + signed.mac(secret, signed.stamped_body(timestamp, body)))  # As bytes (#371)
 
 
 # --- events -------------------------------------------------------------------------------------------------------------------------------

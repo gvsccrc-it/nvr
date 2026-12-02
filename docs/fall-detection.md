@@ -21,6 +21,7 @@ The AI worker already finds and follows each person. For a camera with fall dete
 - Someone who **gets up** within the stay-down time (a stumble that recovers) is not a fall.
 - A person who goes **out of sight while low** (behind a bed or furniture) still counts, for a few seconds, because that is often what a fall looks like.
 - One fall raises one alarm; the person has to be upright again for a moment before another can.
+- **A person who falls again raises an alarm again** (#696): once they have been upright and go down a second time, that fall has its own alarm, as long as the rule's quiet time since their last one has passed. Until December 2026 a second fall by someone the camera had kept following was recorded but raised no alarm. A rule's test showed it either way.
 
 | Sensitivity | Low from a torso angle of | Upright below | A drop may take | Unseen time that still counts |
 | --- | --- | --- | --- | --- |

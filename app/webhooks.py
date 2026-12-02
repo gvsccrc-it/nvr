@@ -3,8 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import asyncio
-import hashlib
-import hmac
 import ipaddress
 import json
 import logging
@@ -19,7 +17,7 @@ from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 import httpx
 
-from . import delivery_queue
+from . import delivery_queue, signed
 from .credentials import decrypt, encrypt
 from .store import connect, has_row
 
@@ -162,13 +160,13 @@ def pin_target_url(value: str, allow_private: bool) -> Pinned:
 def signed_headers(secret: str, event_id: str, event_type: str, body: bytes) -> dict[str, str]:
     """The NVR webhook signature: HMAC-SHA256 over "<timestamp>.<body>" with the receiver's secret."""
     timestamp = str(int(time.time()))
-    signature = hmac.new(secret.encode("utf-8"), timestamp.encode("ascii") + b"." + body, hashlib.sha256).hexdigest()
+    signature = signed.mac(secret, signed.stamped_body(timestamp, body))
     return {
         "Content-Type": "application/json",
         "X-NVR-Event-ID": event_id,
         "X-NVR-Event-Type": event_type,
         "X-NVR-Timestamp": timestamp,
-        "X-NVR-Signature": f"sha256={signature}",
+        "X-NVR-Signature": f"{signed.PREFIX}{signature}",
     }
 
 
