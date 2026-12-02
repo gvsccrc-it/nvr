@@ -93,7 +93,7 @@ export function FacesSettings() {
         <h2 className="field-heading">Face watch</h2>
         <p className="notice" data-tone="warn" role="note">
           This looks for the faces of specific people someone chose to watch for, such as a person who has been trespassed. It is an aid, not proof: it will miss some faces and it can match the wrong person, so check every alert before acting on it.
-          Face recognition of people on your premises may be regulated where you are; make sure you are allowed to use it and that people are told. See docs/face-watch.md.
+          Before you switch this on, take legal advice for your site. Recognising people by their faces is regulated by law in many places and may need consent, signs or a written assessment. This NVR cannot tell you whether it is allowed where you are. See docs/face-watch.md.
         </p>
         <p className="muted field-hint">
           Nothing looks for a face until you switch a camera on below, and only faces on the list below are ever kept: every other face is discarded the moment it is compared.
