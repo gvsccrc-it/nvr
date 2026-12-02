@@ -292,3 +292,32 @@ class SystemStatusTests(DataDiskCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WorkingFolderNameTests(unittest.TestCase):
+    """The working folders a backup and a standby's sync make beside the database are the ones the data-disk page counts as temporary and
+    their own sweeps remove (#683): one list of names, so a new one cannot be made that nothing counts or clears."""
+
+    def test_every_working_folder_a_writer_makes_is_counted_as_temporary(self):
+        from app import failover
+
+        self.assertTrue(set(backup.WORK_PREFIXES) <= set(data_disk.TEMPORARY_PREFIXES))
+        self.assertIn(failover.WORK_PREFIX, data_disk.TEMPORARY_PREFIXES)
+
+    def test_a_backup_names_its_working_folders_only_from_the_list_its_sweep_clears(self):
+        import re
+
+        source = Path(backup.__file__).read_text(encoding="utf-8")
+        used = set(re.findall(r'_work_folder\("([^"]+)"', source)) | set(re.findall(r"_work_folder\(data_disk\.([A-Z_]+)", source))
+        self.assertTrue(used, "a backup, a restore and a check each make a working folder")
+        self.assertEqual({name if name.startswith(".") else getattr(data_disk, name) for name in used}, set(backup.WORK_PREFIXES))
+
+    def test_a_sync_names_its_working_folders_from_the_one_its_sweep_clears(self):
+        import re
+
+        from app import failover
+
+        source = Path(failover.__file__).read_text(encoding="utf-8")
+        made = re.findall(r"TemporaryDirectory\(prefix=([^,]+),", source)
+        self.assertEqual(len(made), 3)
+        self.assertTrue(all(prefix.startswith(("WORK_PREFIX", 'f"{WORK_PREFIX}')) for prefix in made), made)
