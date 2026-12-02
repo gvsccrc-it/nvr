@@ -59,14 +59,13 @@ class DigestTests(unittest.TestCase):
 # character outside ASCII (#371, #681, #689). A new comparison belongs here with its reason, compared as bytes when either side is a caller's.
 COMPARISONS = {
     ("api_tokens.py", "authenticate"): "two SHA-256 hex digests the NVR made",
-    ("external_events.py", "verify_signature"): "bytes",
-    ("failover.py", "_problem"): "bytes",
     ("failover_link.py", "start_tls"): "two SHA-256 hex digests the NVR made",
     ("known_browser.py", "knows"): "bytes",
     ("mfa.py", "matching_totp_step"): "bytes",
     ("push.py", "verify_thumbnail_token"): "the signature decoded to bytes, and the bytes the NVR made",
     ("security.py", "verify_password"): "two digests as bytes, both made by the NVR",
     ("setup_code.py", "check"): "bytes",
+    ("signed.py", "same"): "bytes",  # For a webhook's and an inbound event's signature and a failover pair's (#684)
     ("webauthn.py", "_check_relying_party"): "two SHA-256 digests as bytes: the one in the passkey's answer, already bytes, and the NVR's own",
     ("webauthn.py", "_client_data"): "bytes",
 }
