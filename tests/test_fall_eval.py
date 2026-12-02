@@ -125,3 +125,32 @@ class AccuracyFixtureTests(unittest.TestCase):
     def test_lying_down_on_purpose_is_a_known_gap_at_high_sensitivity(self):
         self.assertGreater(self.cell("high", 8.0, "Lies down slowly on a bed (12 s)", 5.0), 0.9)
         self.assertEqual(self.cell("high", 8.0, "Was already lying (in bed) when first seen", 5.0), 0.0)
+
+
+class SeamTests(unittest.TestCase):
+    """#687: the evaluation hands the AI worker its frames and its pose reader; it replaces nothing inside it."""
+
+    def test_the_evaluation_reaches_into_nothing_private_of_the_ai_worker(self):
+        source = Path(fall_eval.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("detection._", source)
+        self.assertNotIn("manager._", source)
+
+    def test_no_test_replaces_the_workers_private_frame_reader(self):
+        tests = Path(__file__).resolve().parent
+        name = "_raw" + "_frames"
+        using = sorted(path.name for path in tests.rglob("*.py") if name in path.read_text(encoding="utf-8"))
+        self.assertEqual(using, [], "hand the manager its frames: DetectionManager(frames=...) or manager.frames")
+
+    def test_a_manager_is_given_a_frame_source_and_models_already_loaded(self):
+        from app.detection import MODEL_KINDS, DetectionManager
+
+        async def frames(source, fps):
+            yield b""
+
+        reader = object()
+        manager = DetectionManager(frames=frames, models={("pose", "CPU"): reader})
+        self.assertIs(manager.frames, frames)
+        self.assertIsNone(DetectionManager().frames)  # Given none, a camera's own stream
+        self.assertIn("pose", MODEL_KINDS)
+        with self.assertRaises(KeyError):
+            DetectionManager(models={("no-such-kind", "CPU"): reader})

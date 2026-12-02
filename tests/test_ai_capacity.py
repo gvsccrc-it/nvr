@@ -295,14 +295,14 @@ class ManagerCase(unittest.TestCase):
     def run_async(self, body):
         async def wrapper():
             manager = self.manager()
-            with mock.patch("app.detection._raw_frames", never_frames):
-                try:
-                    return await body(manager)
-                finally:
-                    manager.stopping = True
-                    for task in list(manager.tasks.values()):
-                        task.cancel()
-                    await asyncio.gather(*manager.tasks.values(), return_exceptions=True)
+            manager.frames = never_frames
+            try:
+                return await body(manager)
+            finally:
+                manager.stopping = True
+                for task in list(manager.tasks.values()):
+                    task.cancel()
+                await asyncio.gather(*manager.tasks.values(), return_exceptions=True)
 
         return asyncio.run(wrapper())
 

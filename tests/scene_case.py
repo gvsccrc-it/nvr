@@ -15,7 +15,6 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
-from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -102,18 +101,17 @@ class SceneTestCase(unittest.TestCase):
                 finished.set()
                 await asyncio.Event().wait()  # the camera stays connected without new frames
 
-            manager = DetectionManager(clock=clock)
+            manager = DetectionManager(clock=clock, frames=footage_frames)
             manager.detector = scene.SceneDetector()
             others = list(companions)
-            with patch("app.detection._raw_frames", footage_frames):
-                for other in others:
-                    await other.start()
-                await manager.start()
-                await asyncio.wait_for(finished.wait(), timeout=20)
-                await asyncio.sleep(0.2)
-                await manager.stop()
-                for other in others:
-                    await other.stop()
+            for other in others:
+                await other.start()
+            await manager.start()
+            await asyncio.wait_for(finished.wait(), timeout=20)
+            await asyncio.sleep(0.2)
+            await manager.stop()
+            for other in others:
+                await other.stop()
 
         asyncio.run(run())
 

@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable, Iterable, NamedTuple
+from typing import Any, Callable, Iterable, Mapping, NamedTuple
 
 import numpy as np
 
@@ -563,12 +563,23 @@ def _store_frame(camera_id: str, observations: list[dict[str, Any]], at: datetim
 _UNREAD: Any = object()  # "The caller has not read this camera's settings": None already means the camera is gone or switched off
 
 
+# The shared models a manager loads once for every camera, and the key each is kept by: the provider (the plate reader's with its region).
+MODEL_KINDS = ("attributes", "pose", "plates", "faces", "reid")
+
+
 class DetectionManager:
     def __init__(self, detector_factory: Callable[..., Any] = OpenVINODetector,
-                 clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
+                 clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+                 frames: Callable[[str, float], Any] | None = None, models: Mapping[tuple[str, Any], Any] | None = None):
+        """``frames`` and ``models`` are for whoever runs the worker's loop over something other than cameras and the installed models: the
+        fall evaluation over a recorded file, a test over a scene (#687). ``frames(source, fps)`` gives a camera's decoded frames in place
+        of its stream; ``models`` holds models already loaded, by (kind, key) as ``MODEL_KINDS`` names them, and they are used as if this
+        manager had loaded them."""
         self.detector_factory = detector_factory
         # When each analysed frame's results are known.
         self.clock = clock
+        # Where a camera's frames come from: its stream, decoded (``_raw_frames``), unless a source was handed in.
+        self.frames = frames
         self.detector: Any | None = None
         self._detectors: dict[tuple[str, str, str], Any] = {}
         self._plate_readers: dict[tuple[str, str], Any] = {}
@@ -576,6 +587,10 @@ class DetectionManager:
         self._attribute_models: dict[str, Any] = {}
         self._face_readers: dict[str, Any] = {}
         self._reid_models: dict[str, Any] = {}
+        caches = {"attributes": self._attribute_models, "pose": self._pose_readers, "plates": self._plate_readers, "faces": self._face_readers, "reid": self._reid_models}
+        assert set(caches) == set(MODEL_KINDS)
+        for (kind, key), model in (models or {}).items():
+            caches[kind][key] = model
         self._model_loads: dict[tuple[str, Any], asyncio.Lock] = {}  # One load at a time per model, so cameras starting together share one copy
         self._model_lock = asyncio.Lock()
         self._sync_lock = asyncio.Lock()  # One camera is settled at a time (see sync_camera)
@@ -888,7 +903,7 @@ class DetectionManager:
         keyframed: set[str] = set()
         frames_seen = 0
         self._lateness.pop(camera_id, None)  # A new opening of the stream starts on time
-        async for frame in _raw_frames(source, float(config["analysis_fps"])):
+        async for frame in (self.frames or _raw_frames)(source, float(config["analysis_fps"])):
             if self.stopping:
                 return frames_seen > 0
             frames_seen += 1

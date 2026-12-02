@@ -165,20 +165,13 @@ def run_clip(path: Path, *, sensitivity: str, stay_down: float, fps: float, dete
                 finished.set()
                 await asyncio.Event().wait()  # The camera stays connected
 
-            manager = detection.DetectionManager(clock=clock)
+            manager = detection.DetectionManager(clock=clock, frames=feed, models={("pose", "CPU"): reader} if reader is not None else None)
             if detector is not None:
                 manager.detector = detector
-            if reader is not None:
-                manager._pose_readers["CPU"] = reader
-            original = detection._raw_frames
-            detection._raw_frames = feed
-            try:
-                await manager.start()
-                await finished.wait()
-                await asyncio.sleep(SETTLE_SECONDS)
-                await manager.stop()
-            finally:
-                detection._raw_frames = original
+            await manager.start()
+            await finished.wait()
+            await asyncio.sleep(SETTLE_SECONDS)
+            await manager.stop()
 
         asyncio.run(analyse())
         with connect() as db:
