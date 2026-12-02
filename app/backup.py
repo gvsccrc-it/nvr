@@ -42,7 +42,7 @@ from zoneinfo import ZoneInfo
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from . import disk_room
+from . import data_disk, disk_room
 from .credentials import ensure_key, key_path
 from .footage_chain import file_sha256
 from .incidents import sync_incident
@@ -209,7 +209,7 @@ def decrypt_stream(source: BinaryIO, target: BinaryIO, secret: str) -> None:
 
 # --- work left behind ------------------------------------------------------------------------------------------------------------------------
 
-WORK_PREFIXES = (".backup-", ".restore-", ".verify-")  # Folders beside the database; each holds an unencrypted copy of it while in use
+WORK_PREFIXES = data_disk.BACKUP_WORK_PREFIXES  # Folders beside the database; each holds an unencrypted copy of it while in use
 PARTIAL_PATTERN = ".nvr-config-*.partial"  # An archive being written, in the backup folder
 
 
