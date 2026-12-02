@@ -5,7 +5,6 @@ log, which is what a deploy script can read, did not say whether a new version o
 from __future__ import annotations
 
 import contextlib
-import io
 import json
 import threading
 import unittest
@@ -45,9 +44,10 @@ def answering(status: int, body: bytes):
 
 
 def check(url: str) -> tuple[int, str]:
-    said = io.StringIO()
-    with mock.patch.object(healthcheck, "health_url", return_value=url), contextlib.redirect_stderr(said):
-        return healthcheck.main(), said.getvalue().strip()
+    """The check's exit code and its one line. Asked of ``outcome``, not read back from the process's error stream: other threads of a
+    whole test run write there too, and a first version of these tests caught one of their lines."""
+    with mock.patch.object(healthcheck, "health_url", return_value=url):
+        return healthcheck.outcome()
 
 
 class ReasonTests(unittest.TestCase):
@@ -76,6 +76,17 @@ class ReasonTests(unittest.TestCase):
         self.assertTrue(said.startswith("unhealthy: Database damaged x"))
         with answering(503, json.dumps({"detail": "x" * 3 * healthcheck.REASON_BYTES}).encode()) as url:
             self.assertEqual(check(url), (1, "unhealthy: the NVR answered 503"))  # More than is read: not guessed at
+
+    def test_the_command_prints_what_the_check_said_and_exits_with_its_code(self):
+        printed = []
+        with mock.patch.object(healthcheck, "outcome", return_value=(1, "unhealthy: Database damaged")), \
+                mock.patch.object(healthcheck, "print", lambda *args, **kwargs: printed.append((args, kwargs.get("file"))), create=True):
+            self.assertEqual(healthcheck.main(), 1)
+        self.assertEqual(printed, [(("unhealthy: Database damaged",), healthcheck.sys.stderr)])
+        with mock.patch.object(healthcheck, "outcome", return_value=(0, "")), \
+                mock.patch.object(healthcheck, "print", lambda *args, **kwargs: printed.append(args), create=True):
+            self.assertEqual(healthcheck.main(), 0)
+        self.assertEqual(len(printed), 1)  # A healthy NVR prints nothing
 
     def test_an_nvr_that_does_not_answer_fails_and_says_so(self):
         with answering(200, b"{}") as url:
