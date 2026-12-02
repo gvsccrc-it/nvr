@@ -15,10 +15,8 @@ IMPORTS_A_ROUTER = re.compile(r"^\s*(?:from\s+(?:app)?\.api\b|from\s+app\.api\b|
 ALLOWED = {
     "application.py": "Builds the web application: mounting the routers is its job.",
     "failover_listener.py": "Builds the failover link's own small application and mounts its one router.",
-    # Two pieces of live-view state (who is watching, when a frame last went out) are kept in the live media router's module. Moving
-    # that state out is its own piece of work on the live path, not done with #654.
-    "prometheus.py": "Reads the live viewer counts for /metrics from the live media router's module.",
-    "live_ready.py": "Marks a camera's live status fresh through the live media router's module.",
+    # /metrics and the streams held ready were listed here while the live-view counts lived in the live media router's module; they
+    # read app/live_places.py since #686.
 }
 
 
