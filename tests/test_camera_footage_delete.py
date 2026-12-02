@@ -8,7 +8,6 @@ import json
 import errno
 import os
 import resource
-import time
 from datetime import datetime, timezone
 from unittest import mock
 
@@ -23,14 +22,23 @@ def open_files() -> int:
     return len(os.listdir("/proc/self/fd"))
 
 
-def settles_at(most: int, seconds: float = 10.0) -> int:
-    """The number of open files once it is at most ``most``, or what it still is after ``seconds``. The application under test runs its
-    background loops in this process (the self-test opens the database, probes each volume with a temporary file), so one reading can
-    catch a handful of files that are open for a moment and are nothing to do with the deletion; files the deletion left open stay open."""
-    deadline = time.monotonic() + seconds
-    while open_files() > most and time.monotonic() < deadline:
-        time.sleep(0.05)
-    return open_files()
+def open_in(folder) -> list[str]:
+    """The files this process holds open inside ``folder``, removed ones included: what a delete that did not close its files leaves.
+
+    The tests used to compare how many files the whole process had open before and after. The application under test runs its background
+    loops in the same process (the self-test opens the database and probes each volume with a temporary file), so a file opened for
+    something else at the wrong moment failed them, and waiting did not help when it stayed open. Looking only at the camera's own folder
+    is exact: nothing but the delete opens files there."""
+    inside = os.path.realpath(folder) + os.sep
+    held = []
+    for descriptor in os.listdir("/proc/self/fd"):
+        try:
+            target = os.readlink(f"/proc/self/fd/{descriptor}")
+        except OSError:
+            continue  # Closed since the listing
+        if target.startswith(inside):
+            held.append(target)
+    return held
 
 
 class FootageDeleteCase(test_camera_archive.CameraArchiveTests):
@@ -67,11 +75,10 @@ class BatchTests(FootageDeleteCase):
         soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
         resource.setrlimit(resource.RLIMIT_NOFILE, (open_files() + 400, hard))  # Room for a batch, not for 700 files at once
         self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, (soft, hard))
-        before = open_files()
         deleted = self.delete()
         self.assertEqual(deleted.status_code, 204, deleted.text)
         self.assertEqual(self.left(), (0, 0))
-        self.assertLessEqual(settles_at(before + 2), before + 2)
+        self.assertEqual(open_in(self.recordings / self.camera_id), [])
         with connect() as db:
             audit = db.execute("SELECT details_json FROM audit_log WHERE action='delete_camera_footage'").fetchone()[0]
         self.assertEqual(json.loads(audit), {"segments_deleted": 700})
@@ -118,11 +125,23 @@ class BatchTests(FootageDeleteCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM ai_tracks WHERE camera_id=?", (self.camera_id,)).fetchone()[0], 0)
 
 
+class OpenFilesTests(FootageDeleteCase):
+    def test_a_file_left_open_in_the_cameras_folder_is_seen_even_once_it_is_removed(self):
+        files = self.many_segments(3)
+        folder = self.recordings / self.camera_id
+        self.assertEqual(open_in(folder), [])
+        with open(files[0], "rb"), open(os.devnull):  # One of the camera's files, and one that is nothing to do with it
+            self.assertEqual(len(open_in(folder)), 1)
+            os.unlink(files[0])
+            self.assertEqual(len(open_in(folder)), 1)  # Removed, and still held
+        self.assertEqual(open_in(folder), [])
+
+
 class FailureTests(FootageDeleteCase):
     def test_a_file_that_cannot_be_opened_part_way_leaves_no_file_open_and_the_delete_can_be_run_again(self):
         files = self.many_segments(footage.FOOTAGE_DELETE_BATCH + 50)
         broken = files[footage.FOOTAGE_DELETE_BATCH + 20].resolve()  # In the second batch
-        real_open, before, failing = os.open, open_files(), [False]
+        real_open, failing = os.open, [False]
 
         def sometimes(path, flags, *args, **kwargs):
             if failing[0] and os.fspath(path) == str(broken):
@@ -144,7 +163,7 @@ class FailureTests(FootageDeleteCase):
             with mock.patch.object(retention, "_exclusive_locks", locks):
                 refused = self.delete()
         self.assertEqual(refused.status_code, 503, refused.text)
-        self.assertLessEqual(settles_at(before), before, "every file opened for the delete was closed again")
+        self.assertEqual(open_in(self.recordings / self.camera_id), [], "every file opened for the delete was closed again")
         self.assertEqual(self.left(), (50, 50))  # The first batch went whole; nothing of the second did, rows or files
         again = self.delete()
         self.assertEqual(again.status_code, 204, again.text)
