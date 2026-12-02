@@ -72,9 +72,8 @@ class DetectionApiTests(unittest.TestCase):
             await asyncio.Event().wait()
             yield b""
 
-        streams = patch("app.detection._raw_frames", connecting)
-        streams.start()
-        self.addCleanup(streams.stop)
+        self.addCleanup(setattr, manager, "frames", manager.frames)
+        manager.frames = connecting
         saved = self.client.put(f"/api/cameras/{self.camera_id}/ai", json={
             "enabled": True, "analysis_fps": 0.5, "confidence_threshold": 0.6,
             "use_substream": True, "zones": [{"x": 0.1, "y": 0.1, "width": 0.8, "height": 0.8}],

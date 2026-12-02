@@ -38,11 +38,11 @@ class LoopPathTests(SceneTestCase):
 
             if prepare:
                 prepare(manager)
-            with patch("app.detection._raw_frames", footage_frames):
-                await manager.start()
-                await asyncio.wait_for(finished.wait(), timeout=30)
-                await asyncio.sleep(0.2)
-                await manager.stop()
+            manager.frames = footage_frames
+            await manager.start()
+            await asyncio.wait_for(finished.wait(), timeout=30)
+            await asyncio.sleep(0.2)
+            await manager.stop()
             return manager
 
         return asyncio.run(run())
@@ -290,19 +290,19 @@ class LoopPathTests(SceneTestCase):
                     yield item
                 await asyncio.Event().wait()
 
-            with patch("app.detection._raw_frames", footage_frames):
-                original = manager._run
+            manager.frames = footage_frames
+            original = manager._run
 
-                async def watched(*args):
-                    try:
-                        await original(*args)
-                    finally:
-                        done.set()
+            async def watched(*args):
+                try:
+                    await original(*args)
+                finally:
+                    done.set()
 
-                manager._run = watched
-                await manager.start()
-                await asyncio.wait_for(done.wait(), timeout=30)  # The loop returned on its own, without being cancelled
-                await manager.stop()
+            manager._run = watched
+            await manager.start()
+            await asyncio.wait_for(done.wait(), timeout=30)  # The loop returned on its own, without being cancelled
+            await manager.stop()
 
         asyncio.run(run())
         self.assertNotIn("failed", [state for state, _ in self.states()])
