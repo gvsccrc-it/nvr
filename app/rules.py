@@ -700,11 +700,6 @@ def fire_tamper(db: sqlite3.Connection, camera_id: str, kind: str, at: datetime)
     return _fire_event(db, _TAMPER, camera_id, at, {"kind": kind})
 
 
-def _replay_tamper(rule: Rule, start: datetime, end: datetime) -> list[dict[str, Any]]:
-    """The tamper detections of [start, end) the rule would have fired on, from the incident history."""
-    return _replay_events(_TAMPER, rule, start, end)
-
-
 def _external_matches(rule: Rule, event: dict[str, Any]) -> bool:
     """Whether an external event is one the rule asks about: each list in the condition (sources, event types, subjects) is a filter, and an empty one lets everything through."""
     condition = rule.condition
@@ -731,11 +726,6 @@ _EXTERNAL = _EventKind(
 def fire_external(db: sqlite3.Connection, camera_id: str, event: dict[str, Any], at: datetime) -> int:
     """Raise an alarm for each ``external_event`` rule that watches the camera and asks about this event, inside the caller's transaction."""
     return _fire_event(db, _EXTERNAL, camera_id, at, {**event, "camera_id": camera_id})
-
-
-def _replay_external(rule: Rule, start: datetime, end: datetime) -> list[dict[str, Any]]:
-    """The external events of [start, end) the rule would have fired on, from those kept."""
-    return _replay_events(_EXTERNAL, rule, start, end)
 
 
 def _asks_plate(db: sqlite3.Connection, rule: Rule, event: dict[str, Any]) -> bool:
@@ -771,28 +761,26 @@ def fire_plate(db: sqlite3.Connection, camera_id: str, track_id: str, plate: str
     return _fire_event(db, _PLATE, camera_id, at, {"track_id": track_id, "plate": plate, "at": at, "box": box})
 
 
-def _replay_plate(rule: Rule, start: datetime, end: datetime) -> list[dict[str, Any]]:
-    """The plate reads of [start, end) the rule would have fired on, from those kept."""
-    return _replay_events(_PLATE, rule, start, end)
+def _kept_fall(db: sqlite3.Connection, start: str, end: str) -> list[dict[str, Any]]:
+    """The falls of [start, end), from those kept."""
+    rows = db.execute(
+        "SELECT f.track_id,f.camera_id,f.occurred_at,f.box_json,c.name AS camera_name FROM fall_events f JOIN cameras c ON c.id=f.camera_id "
+        "WHERE f.occurred_at>=? AND f.occurred_at<? ORDER BY f.occurred_at,f.id", (start, end)).fetchall()
+    return [{"camera_id": row["camera_id"], "camera_name": row["camera_name"], "at": row["occurred_at"], "track_id": row["track_id"], "label": "fall", "box": json.loads(row["box_json"])}
+            for row in rows]
+
+
+# A rule's test shows every kept fall. Live, a second fall by the same track writes no event and raises no alarm: the event row is one
+# for a rule and a track. That difference is as it was before this code was shared, and is #696's to settle.
+_FALL = _EventKind(
+    "fall", asks=lambda db, rule, event: True,
+    track=lambda event, event_id: event["track_id"], label=lambda event: "fall", box=lambda event: json.dumps(event["box"], separators=(",", ":")),
+    kept=_kept_fall, asks_kept=lambda db, rule: lambda row: True)
 
 
 def fire_fall(db: sqlite3.Connection, camera_id: str, track_id: str, at: datetime, box: dict[str, float]) -> int:
     """Raise an alarm for each ``fall`` rule that watches the camera, inside the caller's transaction."""
-    groups = _camera_groups(db, camera_id)
-    fired = 0
-    for rule in load_rules(db):
-        if rule.condition_type != "fall" or not rule.watches_camera(camera_id, groups) or at < rule.active_from or not rule.scheduled(at):
-            continue
-        if rule.cooldown and db.execute("SELECT 1 FROM rule_events WHERE rule_id=? AND camera_id=? AND occurred_at>? AND occurred_at<? LIMIT 1",
-                                        (rule.id, camera_id, (at - rule.cooldown).isoformat(), (at + rule.cooldown).isoformat())).fetchone():
-            continue
-        event_id = str(uuid.uuid4())
-        inserted = db.execute("INSERT OR IGNORE INTO rule_events(id,rule_id,rule_name,camera_id,track_id,detection_id,label,condition_type,occurred_at,box_json) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                              (event_id, rule.id, rule.name, camera_id, track_id, None, "fall", "fall", at.isoformat(), json.dumps(box, separators=(",", ":")))).rowcount
-        if inserted:
-            create_alarm(db, event_id)
-            fired += 1
-    return fired
+    return _fire_event(db, _FALL, camera_id, at, {"track_id": track_id, "box": box})
 
 
 def _face_wanted(rule: Rule, entry_id: str) -> bool:
@@ -821,44 +809,16 @@ def fire_face(db: sqlite3.Connection, camera_id: str, track_id: str, entry_id: s
     return _fire_event(db, _FACE, camera_id, at, {"track_id": track_id, "entry_id": entry_id, "box": box})
 
 
-def _replay_face(rule: Rule, start: datetime, end: datetime) -> list[dict[str, Any]]:
-    """The sightings of [start, end) the rule would have fired on, from those kept."""
-    return _replay_events(_FACE, rule, start, end)
-
-
-def _replay_fall(rule: Rule, start: datetime, end: datetime) -> list[dict[str, Any]]:
-    """The falls of [start, end) the rule would have fired on, from those kept."""
-    with connect() as db:
-        rows = db.execute(
-            "SELECT f.track_id,f.camera_id,f.occurred_at,f.box_json,c.name AS camera_name FROM fall_events f JOIN cameras c ON c.id=f.camera_id "
-            "WHERE f.occurred_at>=? AND f.occurred_at<? ORDER BY f.occurred_at,f.id", (start.astimezone(timezone.utc).isoformat(), end.astimezone(timezone.utc).isoformat())).fetchall()
-        groups = {row["camera_id"]: _camera_groups(db, row["camera_id"]) for row in rows}
-    events, last = [], {}
-    for row in rows:
-        at = _parse(row["occurred_at"])
-        if not rule.watches_camera(row["camera_id"], groups[row["camera_id"]]) or at < rule.active_from or not rule.scheduled(at):
-            continue
-        if rule.cooldown and row["camera_id"] in last and abs(at - last[row["camera_id"]]) < rule.cooldown:
-            continue
-        last[row["camera_id"]] = at
-        events.append({"camera_id": row["camera_id"], "camera_name": row["camera_name"], "track_id": row["track_id"], "label": "fall", "occurred_at": at.isoformat(), "box": json.loads(row["box_json"])})
-    return events
+_EVENT_KINDS = {kind.condition_type: kind for kind in (_TAMPER, _EXTERNAL, _PLATE, _FACE, _FALL)}
 
 
 def replay(rule: Rule, start: datetime, end: datetime) -> list[dict[str, Any]]:
     """What the rule would have fired over stored tracks in [start, end); writes nothing."""
-    if rule.condition_type == "tamper":
-        return _replay_tamper(rule, start, end)
-    if rule.condition_type == "external_event":
-        return _replay_external(rule, start, end)
-    if rule.condition_type == "plate":
-        return _replay_plate(rule, start, end)
-    if rule.condition_type == "fall":
-        return _replay_fall(rule, start, end)
+    kind = _EVENT_KINDS.get(rule.condition_type)
+    if kind is not None:
+        return _replay_events(kind, rule, start, end)
     if rule.condition_type == "occupancy":
         return _replay_occupancy(rule, start, end)
-    if rule.condition_type == "face":
-        return _replay_face(rule, start, end)
     start_text, end_text = start.astimezone(timezone.utc).isoformat(), end.astimezone(timezone.utc).isoformat()
     with connect() as db:
         # Camera by camera through the (camera, first seen) index, from the earliest a track still going at the start can have begun: it was a
