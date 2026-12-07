@@ -6,7 +6,7 @@
 # policy in front of it. cloudflared runs on the host network, so the proxy the NVR sees is 127.0.0.1: the only address it believes forwarded headers from.
 services:
   cloudflared:
-    image: cloudflare/cloudflared:2026.11.2@sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6  # Pinned (#384); Dependabot proposes updates
+    image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254  # Pinned (#384); Dependabot proposes updates
     network_mode: host
     restart: unless-stopped
     # Bounded on purpose (#543): Docker's default keeps every line for ever, on the system disk. 30 MB at most; raise max-size or
