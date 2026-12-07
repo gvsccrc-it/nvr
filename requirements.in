@@ -1,12 +1,12 @@
 fastapi==0.165.0
 starlette==1.10.0
-uvicorn[standard]==0.54.0
+uvicorn[standard]==0.55.0
 cryptography==50.0.2
 Authlib==1.9.10
 httpx==0.28.1
 httpx2==2.16.2
 h2==4.4.1
 itsdangerous==2.2.0
-openvino==2026.4.1
+openvino==2026.5.0
 sqlite-vec==0.1.9
-PyYAML==6.0.3
+PyYAML==6.0.4
