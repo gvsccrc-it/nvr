@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from app import backup, db_health, env_numbers, failover, folder_check, logforward, migrations, open_files, package_checks, setup_code
+from app import backup, db_health, env_numbers, failover, folder_check, logforward, migrations, open_files, package_checks, setup_code, sqlite_fix
 from app.detection import mark_analysis_interrupted
 from app.incidents import sync_incident
 from app.store import connect, initialize
@@ -331,6 +331,7 @@ def main() -> int:
     os.umask(0o077)
     if backup.pre_migration_backup not in migrations.pre_migration_hooks:
         migrations.pre_migration_hooks.append(backup.pre_migration_backup)
+    sqlite_fix.log_at_startup()  # A SQLite without the WAL-reset fix damages the database itself (#455): said at every start
     db_health.log_at_startup()  # Before anything else touches the file, so a damaged one is named first and not copied by the pre-migration backup unnoticed
     backup.remove_leftovers()  # Unencrypted copies and partial archives an interrupted backup left; before the pre-migration backup needs the room (#509)
     package_checks.remove_leftovers()  # Uploads a web worker stopped part-way through checking left (#503)

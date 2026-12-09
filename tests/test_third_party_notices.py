@@ -27,7 +27,8 @@ class NoticeTests(unittest.TestCase):
                 self.assertTrue(cells[2] and cells[3], f"{name} needs a licence and a source")
 
     def test_every_package_the_dockerfile_installs_from_debian_is_listed(self):
-        installed = re.search(r"apt-get install -y --no-install-recommends ([a-z0-9 .+-]+?) *\\", DOCKERFILE)
+        shipped = DOCKERFILE[DOCKERFILE.rindex("\nFROM "):]  # The last stage is the image; an earlier stage's compiler is not in it
+        installed = re.search(r"apt-get install -y --no-install-recommends ([a-z0-9 .+-]+?) *\\", shipped)
         self.assertIsNotNone(installed)
         packages = installed.group(1).split()
         self.assertIn("ffmpeg", packages)

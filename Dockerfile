@@ -9,6 +9,25 @@ RUN npm ci --no-audit --no-fund
 COPY web/ ./
 RUN npm run build
 
+# SQLite is built here, not taken from Debian: Debian 13's 3.46.1 has the "WAL-reset bug" (sqlite.org/wal.html, section 11; fixed in 3.51.3),
+# which loses committed pages when several processes write and checkpoint one database at once, as the NVR's workers do (#455). The
+# options are the ones Debian builds with that the NVR or Python's sqlite3 module can reach. The checksum is of the file sqlite.org published.
+# sqlite 3.55.0
+FROM python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604 AS sqlite
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc make libc6-dev curl ca-certificates \
+    && curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 https://sqlite.org/2026/sqlite-autoconf-3550000.tar.gz -o /tmp/sqlite.tar.gz \
+    && echo '1d9c4569215c99f8e8e1c4a8aa405a89105de45bb1ce010a6bfba9dfa74049e8  /tmp/sqlite.tar.gz' | sha256sum -c - \
+    && mkdir /tmp/sqlite && tar -xzf /tmp/sqlite.tar.gz -C /tmp/sqlite --strip-components=1 \
+    && cd /tmp/sqlite \
+    && CFLAGS="-O2 -DSQLITE_SECURE_DELETE -DSQLITE_ENABLE_COLUMN_METADATA -DSQLITE_ENABLE_FTS3 -DSQLITE_ENABLE_FTS3_PARENTHESIS -DSQLITE_ENABLE_FTS5 \
+        -DSQLITE_ENABLE_RTREE=1 -DSQLITE_ENABLE_GEOPOLY -DSQLITE_SOUNDEX=1 -DSQLITE_ENABLE_UNLOCK_NOTIFY -DSQLITE_ENABLE_DBSTAT_VTAB -DSQLITE_ENABLE_DBPAGE_VTAB \
+        -DSQLITE_ENABLE_STMTVTAB -DSQLITE_ENABLE_UPDATE_DELETE_LIMIT=1 -DSQLITE_ENABLE_LOAD_EXTENSION -DSQLITE_LIKE_DOESNT_MATCH_BLOBS -DSQLITE_THREADSAFE=1 \
+        -DSQLITE_USE_URI=1 -DSQLITE_MAX_SCHEMA_RETRY=25 -DSQLITE_ENABLE_PREUPDATE_HOOK -DSQLITE_ENABLE_SESSION -DSQLITE_MAX_VARIABLE_NUMBER=250000 \
+        -DSQLITE_ENABLE_MATH_FUNCTIONS" ./configure --prefix=/opt/sqlite --disable-static --disable-readline \
+    && make -j"$(nproc)" \
+    && make install
+
 # python 3.14.10
 FROM python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
 
@@ -17,6 +36,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     NVR_DB_PATH=/data/nvr.sqlite3
 
 WORKDIR /app
+# /usr/local/lib is searched before Debian's own folder, so Python loads this SQLite; the build stops if it does not, or if it is an unfixed version
+COPY --from=sqlite /opt/sqlite/lib/libsqlite3.so.0 /usr/local/lib/
+RUN ldconfig \
+    && python -c "import sqlite3; print('SQLite', sqlite3.sqlite_version); assert sqlite3.sqlite_version_info >= (3, 51, 3), 'this SQLite has the WAL-reset bug'"
 COPY requirements.txt .
 # The base image's own packages are upgraded too, so a rebuild (weekly, #548) carries Debian's security fixes, not only those of the packages installed here
 RUN apt-get update \
