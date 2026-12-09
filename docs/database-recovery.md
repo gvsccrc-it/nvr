@@ -25,7 +25,9 @@ A busy database ("database is locked") is not damage and is reported differently
 
 ## Why it happens
 
-SQLite files are damaged by what is under them, not by the NVR: a disk or virtual-disk fault, a host crash or power loss, a snapshot, clone or backup of a running VM taken without freezing the guest, a full host volume, or network storage. On Hyper-V, a checkpoint that is left in place makes the VM write to a growing differencing disk, which is slower and riskier than a normal disk. After a recovery, find the cause, or it will happen again.
+**An old SQLite can do it by itself.** SQLite before 3.51.3 has a fault its authors call the "WAL-reset bug" ([sqlite.org/wal.html](https://sqlite.org/wal.html), section 11): when several processes write one database at the same instant, a saved change can fail to reach the main file. What is left looks like a disk that lost a write: pages of zeros, one table's page holding another table's rows, indexes out of step. The NVR's workers write one database all day, and NVR images built before December 2026 carried SQLite 3.46.1 (Debian 13's), which has the fault. The image now builds its own fixed SQLite, and the first lines of the log at every start name the version: `SQLite 3.55.0`, or `SQLITE ... CAN DAMAGE THE DATABASE` on an installation whose Python uses an older one. If the database was damaged on an older image, upgrade the image before looking further.
+
+Otherwise SQLite files are damaged by what is under them, not by the NVR: a disk or virtual-disk fault, a host crash or power loss, a snapshot, clone or backup of a running VM taken without freezing the guest, a full host volume, or network storage. On Hyper-V, a checkpoint that is left in place makes the VM write to a growing differencing disk, which is slower and riskier than a normal disk. After a recovery, find the cause, or it will happen again.
 
 ## What to do
 

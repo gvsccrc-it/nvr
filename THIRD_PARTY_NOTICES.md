@@ -21,6 +21,14 @@ The image is built on the official `python:3.14-slim` image (Debian). These pack
 is at [snapshot.debian.org](https://snapshot.debian.org/) under that version. Debian keeps each package's copyright and licence text in the image at
 `/usr/share/doc/<package>/copyright`, along with those of the rest of the Debian base system.
 
+## SQLite
+
+The image carries its own build of SQLite, the database engine, because Debian 13's has a bug that can damage the database (`docs/database-recovery.md`). The compiler it is built with is in a build stage only and is not in the image.
+
+| File(s) in the image | What it is | Licence | Source |
+|---|---|---|---|
+| `sqlite.tar.gz` (built into `libsqlite3.so.0`) | SQLite 3.55.0 | Public domain | [sqlite.org](https://sqlite.org/download.html), the `sqlite-autoconf` release file |
+
 ## AI models
 
 | File(s) in the image | Model | Licence | Source |
