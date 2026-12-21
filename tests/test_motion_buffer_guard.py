@@ -188,6 +188,54 @@ class WatchTests(unittest.TestCase):
         self.assertIn("the motion buffer was restarted", logs.output[0])
 
 
+class FreshWriteTests(unittest.TestCase):
+    def test_a_motion_cameras_video_is_said_to_be_arriving_at_most_every_five_seconds(self):
+        """#721: the watch passes once a second, and wrote the cameras table on every pass for every motion-recorded camera."""
+        class Process:
+            returncode = None
+
+        manager = recording.RecordingManager()
+        passes = {"count": 0}
+
+        class Assembler:
+            async def poll(self):
+                passes["count"] += 1
+                if passes["count"] > 4:
+                    manager.stopping = True
+
+        asked: list[float] = []
+
+        async def no_sleep(_seconds: float) -> None:
+            return None
+
+        with tempfile.TemporaryDirectory() as folder, \
+             patch.object(recording, "newest_is_fresh", lambda *_args, **_kwargs: True), \
+             patch.object(recording.asyncio, "sleep", no_sleep), \
+             patch.object(manager, "_mark_video_fresh", lambda camera_id, at_most_every=0.0: asked.append(at_most_every)):
+            asyncio.run(asyncio.wait_for(manager._watch_motion_buffer("camera-a", Process(), Path(folder), Assembler(), "rtsp://camera.example.test/main"), 5))
+        self.assertTrue(asked)
+        self.assertEqual(set(asked), {recording.CAMERA_WRITE_SECONDS})
+
+    def test_the_write_itself_is_skipped_inside_that_time(self):
+        manager = recording.RecordingManager()
+        written: list[str] = []
+
+        class Database:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_: object) -> None:
+                return None
+
+            def execute(self, sql: str, _values: tuple) -> None:
+                written.append(sql)
+
+        with patch.object(recording, "connect", Database):
+            for _ in range(5):
+                manager._mark_video_fresh("camera-a", recording.CAMERA_WRITE_SECONDS)
+        self.assertEqual(len(written), 1)
+
+
 class SupervisorBackoffTests(unittest.TestCase):
     def test_the_wait_doubles_to_a_minute(self):
         self.assertEqual([supervisor.backoff_seconds(count) for count in (1, 2, 3, 6, 7, 8)], [1, 2, 4, 32, 60, 60])

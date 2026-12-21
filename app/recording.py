@@ -946,7 +946,9 @@ class RecordingManager:
             # A write waits for the database's lock: in a thread, so that a wait never stops every camera's recording and the heartbeat.
             try:
                 if await asyncio.to_thread(newest_is_fresh, spool, "segment-*.ts"):
-                    await asyncio.to_thread(self._mark_video_fresh, camera_id)
+                    # At most every five seconds, as a continuously recorded camera's is (#279): this said it every second for each
+                    # motion-recorded camera, most of the eight commits a second the cameras table took on the reporting site (#721)
+                    await asyncio.to_thread(self._mark_video_fresh, camera_id, CAMERA_WRITE_SECONDS)
             except sqlite3.Error as exc:
                 self._database_unavailable(camera_id, exc)  # Not written this time; the buffer is filling normally and is left running (#483)
             if proc.returncode is not None:
