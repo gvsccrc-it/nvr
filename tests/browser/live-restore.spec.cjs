@@ -18,6 +18,9 @@ test("a camera clicked while the saved workspace is still loading is not dropped
   release();
   await expect(page.locator(".tile[data-camera-id]")).toHaveCount(2);
   await expect(page.getByText("2/16 in view")).toBeVisible();
+  // And they are saved: they were chosen before the server's answer, so they are a change to what it holds (#738)
+  await page.unroute("**/api/live/workspace");
+  await expect.poll(async () => ((await (await page.request.get("/api/live/workspace")).json()).camera_ids ?? []).filter(Boolean).length).toBe(2);
 });
 
 test("opening Live with nothing clicked restores the saved workspace as it was", async ({ page }) => {

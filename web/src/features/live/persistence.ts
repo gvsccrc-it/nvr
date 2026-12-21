@@ -17,6 +17,11 @@ export function useLiveWorkspacePersistence(cameras: Camera[] | undefined) {
   const sidebarOpen = useLiveStore(store => store.sidebarOpen);
   const dewarp = useLiveStore(store => store.dewarp);
 
+  // What the server holds, as text: the workspace as it came from the server, then each save. Opening Live used to write the arrangement
+  // it had just read back to the server, every time (#738). It is taken from the server's answer, not from the store after the restore:
+  // a camera clicked while the answer was on its way is in the store by then, and has not been saved.
+  const held = useRef<string | null>(null);
+
   useEffect(() => {
     if (restored || !cameras) return;
     const controller = new AbortController();
@@ -24,29 +29,21 @@ export function useLiveWorkspacePersistence(cameras: Camera[] | undefined) {
     fetchLiveWorkspace(controller.signal)
       .then(saved => {
         const arrangement = saved.camera_ids === null ? { mode: "auto" as const, order: [], slots: [] } : fromSaved({ ...saved, camera_ids: saved.camera_ids }, available);
+        held.current = JSON.stringify({ ...toSaved(arrangement, saved.dewarp ?? {}), sidebar_collapsed: Boolean(saved.sidebar_collapsed) });
         useLiveStore.getState().restore(arrangement, !saved.sidebar_collapsed, saved.dewarp ?? {});
       })
       .catch(() => {
-        if (!controller.signal.aborted) useLiveStore.getState().restore(useLiveStore.getState().arrangement, true);
+        if (controller.signal.aborted) return;
+        held.current = "";  // Not known: whatever is shown is saved, as it always was
+        useLiveStore.getState().restore(useLiveStore.getState().arrangement, true);
       });
     return () => controller.abort();
   }, [cameras, restored]);
 
-  // What the server holds, as text: the workspace as it was restored, then each save. Opening Live used to write the arrangement it had
-  // just read back to the server, every time (#738).
-  const held = useRef<string | null>(null);
-
   useEffect(() => {
-    if (!restored) {
-      held.current = null;
-      return;
-    }
+    if (!restored || held.current === null) return;
     const state = { ...toSaved(arrangement, dewarp), sidebar_collapsed: !sidebarOpen };
     const text = JSON.stringify(state);
-    if (held.current === null) {
-      held.current = text;  // As restored: nothing has been changed yet
-      return;
-    }
     if (held.current === text) return;
     const timer = window.setTimeout(() => {
       held.current = text;
