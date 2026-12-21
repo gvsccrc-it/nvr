@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import sqlite3
@@ -171,6 +172,7 @@ def report(supervised: bool) -> list[dict[str, object]]:
         return [{"name": name, "mode": "in_process", "alive": True} for name in SUPERVISED_WORKERS]
     with connect() as db:
         rows = {row["name"]: row for row in db.execute("SELECT * FROM worker_status")}
+        recent = _recent_restarts(db)
     workers = []
     for name in SUPERVISED_WORKERS:
         row = rows.get(name)
@@ -185,8 +187,28 @@ def report(supervised: bool) -> list[dict[str, object]]:
             "restarts": row["restarts"] if row else 0,
             "last_exit_at": row["last_exit_at"] if row else None,
             "last_exit_code": row["last_exit_code"] if row else None,
+            "restarts_24h": recent.get(name, (0, None))[0],
+            "last_exit_reason": recent.get(name, (0, None))[1],
         })
     return workers
+
+
+def _recent_restarts(db: sqlite3.Connection) -> dict[str, tuple[int, str | None]]:
+    """For each worker: how many times it stopped in the last 24 hours, and why it last stopped (#733). ``restarts`` counts since the
+    database was made, so 2,511 says nothing about today; the supervisor's reason was only in the log and in the incident. Both are read
+    from the incident each stop raises (``worker:<name>``), whose history is kept for longer than a day."""
+    since = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+    found: dict[str, tuple[int, str | None]] = {}
+    for row in db.execute(
+        "SELECT i.incident_key,i.id,(SELECT COUNT(*) FROM incident_events e WHERE e.incident_id=i.id AND e.event_type IN ('raised','recurred') AND e.occurred_at>=?) AS stops,"
+        "(SELECT e.details_json FROM incident_events e WHERE e.incident_id=i.id AND e.event_type IN ('raised','recurred') ORDER BY e.id DESC LIMIT 1) AS details "
+        "FROM incidents i WHERE i.incident_key LIKE 'worker:%'", (since,)):
+        try:
+            reason = json.loads(row["details"] or "{}").get("reason")
+        except ValueError:
+            reason = None
+        found[row["incident_key"].split(":", 1)[1]] = (int(row["stops"]), reason if isinstance(reason, str) else None)
+    return found
 
 
 def _now() -> str:

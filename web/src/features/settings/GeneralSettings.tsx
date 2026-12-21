@@ -25,10 +25,30 @@ function megabytes(bytes: number): string {
   return bytes >= 1 << 30 ? `${(bytes / (1 << 30)).toFixed(1)} GB` : `${(bytes / (1 << 20)).toFixed(1)} MB`;
 }
 
+interface Worker {
+  name: string; mode: "process" | "in_process"; alive: boolean; state?: string; restarts?: number;
+  restarts_24h?: number; last_exit_at?: string | null; last_exit_reason?: string | null;
+}
+
+const times = (count: number) => `${count.toLocaleString()} time${count === 1 ? "" : "s"}`;
+
+/** One worker on the status page (#733): its state once, and for one that has stopped, how often in the last day against all time, when
+ * it last stopped and the supervisor's reason. The count alone ("restarted 2,511 times") could not tell an old trouble from one going on now. */
+function workerLine(worker: Worker): string {
+  const running = worker.alive ? "running" : "not running";
+  const parts = [`${worker.name}: ${running}`];
+  if (worker.state && worker.state !== running && !(worker.alive && worker.state === "running")) parts.push(worker.state);
+  if (worker.restarts) {
+    parts.push(`restarted ${times(worker.restarts)} since this NVR was set up, ${times(worker.restarts_24h ?? 0)} in the last 24 hours`);
+    if (worker.last_exit_at) parts.push(`last stopped ${formatRelative(worker.last_exit_at)}${worker.last_exit_reason ? `: ${worker.last_exit_reason}` : ""}`);
+  }
+  return parts.join(" · ");
+}
+
 interface SystemStatus {
   version: string;
   application_status: string;
-  workers: { name: string; mode: "process" | "in_process"; alive: boolean; state?: string; restarts?: number }[];
+  workers: Worker[];
   configured_administrators: number;
   configured_cameras: number;
   self_test: { passed: boolean; finished_at: string; results: { passed: boolean | null }[] } | null;
@@ -195,7 +215,7 @@ export function GeneralSettings() {
           <>
             <p>Version {system.data.version} · {system.data.application_status === "healthy" ? "All workers running" : "Degraded"} · {system.data.configured_cameras} cameras · {system.data.configured_administrators} administrators</p>
             <ul className="plain-list">
-              {system.data.workers.map(worker => <li key={worker.name}>{worker.name}: {worker.alive ? "running" : "not running"}{worker.state ? ` · ${worker.state}` : ""}{worker.restarts ? ` · restarted ${worker.restarts} time${worker.restarts === 1 ? "" : "s"}` : ""}</li>)}
+              {system.data.workers.map(worker => <li key={worker.name}>{workerLine(worker)}</li>)}
             </ul>
             <p data-testid="video-acceleration">
               Video conversion and decoding: {system.data.acceleration.selected ? `hardware (${ACCELERATION_NAME[system.data.acceleration.selected] ?? system.data.acceleration.selected})` : "software"}
