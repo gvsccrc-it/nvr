@@ -147,8 +147,7 @@ class IncidentApiTests(unittest.TestCase):
         volume = self.client.get("/api/storage")
         self.assertEqual(volume.status_code, 200, volume.text)
         self.active_user = principal(self.operator_id, "operator", "operator")
-        incident = self.client.get("/api/incidents").json()["incidents"][0]
-        self.assertEqual(incident["fault_type"], "storage")
+        incident = self.storage_incident()
         self.assertTrue(incident["fault_active"])
         self.assertEqual(incident["details"]["affected_cameras"][0]["id"], self.camera_id)
 
@@ -156,8 +155,16 @@ class IncidentApiTests(unittest.TestCase):
         self.active_user = principal(self.admin_id, "administrator", "administrator")
         self.client.get("/api/storage")
         self.active_user = principal(self.operator_id, "operator", "operator")
-        incident = self.client.get("/api/incidents").json()["incidents"][0]
+        incident = self.storage_incident()
         self.assertEqual(incident["state"], "recovered")
+
+    def storage_incident(self) -> dict:
+        """The volume's incident, by its kind. The list is newest first, and the recorder raises one for this camera's unusable stream a few
+        seconds after the client starts: taken as "the first in the list", that one was read as the volume's whenever it arrived between
+        the two reads here (a slow CI shard, 21 December 2026)."""
+        storage = [incident for incident in self.client.get("/api/incidents").json()["incidents"] if incident["fault_type"] == "storage"]
+        self.assertEqual(len(storage), 1, storage)
+        return storage[0]
 
 
 class WorkerIncidentWebhookTests(unittest.TestCase):
