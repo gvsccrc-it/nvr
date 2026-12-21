@@ -78,7 +78,7 @@ export function AiTab({ camera, admin }: { camera: Camera; admin: boolean }) {
           </div>
           <label className="check"><input type="checkbox" checked={draft.use_substream} onChange={event => tab.change({ use_substream: event.target.checked })} /> Analyze the lower-resolution substream</label>
           {draft.use_substream && config.data?.substream_missing ? (
-            <p className="notice" data-tone="warn" role="status">This camera has no lower-resolution stream set up, so it is analysed on its main stream, which is more work for the server. Add one under Source, or untick this to make the main stream the choice.</p>
+            <p className="notice" data-tone="warn">This camera has no lower-resolution stream set up, so it is analysed on its main stream, which is more work for the server. Add one under Source, or untick this to make the main stream the choice.</p>
           ) : null}
         </fieldset>
       </fieldset>
