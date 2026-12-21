@@ -41,6 +41,7 @@ def system_status(request: Request, user: Administrator) -> dict[str, object]:
     with connect() as db:
         admin_count = db.execute("SELECT COUNT(*) FROM users WHERE role='administrator'").fetchone()[0]
         camera_count = db.execute("SELECT COUNT(*) FROM cameras").fetchone()[0]
+        archived_count = db.execute("SELECT COUNT(*) FROM cameras WHERE archived_at IS NOT NULL").fetchone()[0]
     try:
         disk = os.statvfs(db_path.parent)
         storage = {"available_bytes": disk.f_bavail * disk.f_frsize, "total_bytes": disk.f_blocks * disk.f_frsize}
@@ -55,6 +56,7 @@ def system_status(request: Request, user: Administrator) -> dict[str, object]:
         "database": "connected",
         "configured_administrators": admin_count,
         "configured_cameras": camera_count,
+        "archived_cameras": archived_count,  # Counted in configured_cameras: the page read "34 cameras" where 11 were in use (#741)
         "storage": storage,
         "database_size": db_size.report(),
         "data_disk": data_disk.report(),

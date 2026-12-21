@@ -78,7 +78,9 @@ class Worker:
     started_at: float = 0.0
     next_start_at: float = 0.0
     consecutive_failures: int = 0
-    incident_active: bool = False
+    # True until this supervisor has seen the worker running: an incident a previous supervisor raised (the container was replaced while a
+    # worker was down) is then recovered by this one. It used to start False, and such an incident stayed "active" for weeks (#734).
+    incident_active: bool = True
     pending_restart: bool = field(default=False)
     killed_reason: str | None = None
     last_rss: int | None = None

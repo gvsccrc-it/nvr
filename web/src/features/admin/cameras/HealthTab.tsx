@@ -2,7 +2,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { api, apiLines } from "@/api/client";
-import { useMe } from "@/api/queries";
+import { useMe, useSiteDateTime } from "@/api/queries";
 import type { Camera } from "@/api/types";
 import { usePlaybackStore } from "@/features/playback/store";
 import { formatRelative } from "@/lib/time";
@@ -40,7 +40,6 @@ const STATUS_LABEL: Record<string, string> = {
 
 const RANGES = [{ label: "Last hour", hours: 1 }, { label: "Last 24 hours", hours: 24 }, { label: "Last 7 days", hours: 24 * 7, administrators: true }];
 
-const when = (iso: string | null | undefined) => (iso ? `${formatRelative(iso)} (${new Date(iso).toLocaleString()})` : "Never");
 
 /** Connection, write health, coverage and recent errors, with a way into Playback. */
 export function HealthTab({ camera }: { camera: Camera }) {
@@ -51,6 +50,8 @@ export function HealthTab({ camera }: { camera: Camera }) {
   const problems = (coverage.data?.intervals ?? []).filter(interval => interval.coverage_kind === "failure" || interval.coverage_kind === "uncertain").slice(-8).reverse();
   const recentEvents = (events.data?.events ?? []).slice(0, 8);
   const kept = retention.data;
+  const siteTime = useSiteDateTime();
+  const when = (iso: string | null | undefined) => (iso ? `${formatRelative(iso)} (${siteTime(iso)})` : "Never");
 
   return (
     <div className="tab-form tab-form-wide">
@@ -65,7 +66,10 @@ export function HealthTab({ camera }: { camera: Camera }) {
         {kept ? (
           <>
             <dt>Footage kept</dt>
-            <dd>{String(kept.achieved_days ?? 0)} of {kept.retention_days} days{kept.oldest_footage_at ? ` · oldest ${when(kept.oldest_footage_at as string)}` : ""}</dd>
+            <dd>
+              {/* "1.86 of 30 days · oldest 6 days ago" read as a contradiction: the first number is how much footage there is, not how far back it goes (#741) */}
+              {(Math.round(Number(kept.achieved_days ?? 0) * 10) / 10).toLocaleString()} days of footage{kept.oldest_footage_at ? `, the oldest from ${when(kept.oldest_footage_at as string)}` : ""}. The policy keeps footage for {kept.retention_days} days.
+            </dd>
           </>
         ) : null}
       </dl>
@@ -79,8 +83,8 @@ export function HealthTab({ camera }: { camera: Camera }) {
           <ul className="plain-list">
             {problems.map(interval => (
               <li key={`${interval.starts_at}-${interval.coverage_kind}`}>
-                <strong>{KIND_LABEL[interval.coverage_kind] ?? interval.coverage_kind}</strong> · {interval.reason} · {formatRelative(interval.starts_at)}
-                {interval.ends_at ? ` to ${formatRelative(interval.ends_at)}` : " (ongoing)"}
+                <strong>{KIND_LABEL[interval.coverage_kind] ?? interval.coverage_kind}</strong> · {interval.reason} · {siteTime(interval.starts_at, true)}
+                {interval.ends_at ? ` to ${siteTime(interval.ends_at, true)}` : " (ongoing)"}
               </li>
             ))}
           </ul>
@@ -105,6 +109,7 @@ export function HealthTab({ camera }: { camera: Camera }) {
  * one for each person), says where it stands as it goes, and stops on the server when it is cancelled or the page is left (#508). */
 function FootageVerification({ camera }: { camera: Camera }) {
   const me = useMe();
+  const siteTime = useSiteDateTime();
   const administrator = me.data?.role === "administrator";
   const ranges = RANGES.filter(range => administrator || !range.administrators);
   const [hours, setHours] = useState(24);
@@ -168,14 +173,14 @@ function FootageVerification({ camera }: { camera: Camera }) {
                 : `${result.problems.length} segment${result.problems.length === 1 ? "" : "s"} failed verification.`}
           </p>
           {result.before_kept_chain && result.kept_from ? (
-            <p className="muted">Part of this range is before the kept chain: the signed record of footage removed long ago is kept for a set period, and here it begins at {new Date(result.kept_from).toLocaleString()}. Earlier footage cannot be checked; that is expected, not a sign of tampering.</p>
+            <p className="muted">Part of this range is before the kept chain: the signed record of footage removed long ago is kept for a set period, and here it begins at {siteTime(result.kept_from, true)}. Earlier footage cannot be checked; that is expected, not a sign of tampering.</p>
           ) : null}
           {counts.size ? <p className="muted">{[...counts].map(([status, count]) => `${STATUS_LABEL[status] ?? status}: ${count}`).join(" · ")}</p> : null}
           {result.problems.length ? (
             <ul className="plain-list" aria-label="Segments that failed verification">
               {result.problems.map(problem => (
                 <li key={`${problem.segment_id}-${problem.status}`}>
-                  <strong>{STATUS_LABEL[problem.status] ?? problem.status}</strong> · segment {problem.segment_id} · {new Date(problem.starts_at).toLocaleString()} to {new Date(problem.ends_at).toLocaleTimeString()}
+                  <strong>{STATUS_LABEL[problem.status] ?? problem.status}</strong> · segment {problem.segment_id} · {siteTime(problem.starts_at, true)} to {siteTime(problem.ends_at, true)}
                 </li>
               ))}
             </ul>

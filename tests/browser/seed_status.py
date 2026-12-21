@@ -43,7 +43,18 @@ def seed_chain_break() -> dict[str, object]:
     return {"break_id": break_id}
 
 
+def seed_storage_short() -> dict[str, object]:
+    """One open incident of the kind the retention forecast raises when a camera's disk cannot keep its policy, and nothing else (#731)."""
+    now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    with connect() as db:
+        db.execute("DELETE FROM incidents")
+        db.execute("INSERT INTO incidents(id,incident_key,camera_id,fault_type,summary,state,fault_active,recurrence_count,first_seen_at,last_seen_at) VALUES(?,?,?,?,?,'active',1,1,?,?)",
+                   (str(uuid.uuid4()), f"retention:{_camera_id(1)}", _camera_id(1), "retention_forecast",
+                    "Camera 1's disk can hold about 7 days at the current write rate, below its 30-day policy", now, now))
+    return {"incidents": 1}
+
+
 if __name__ == "__main__":
     import sys
 
-    print(json.dumps(seed_chain_break() if "--chain-break" in sys.argv else seed()))
+    print(json.dumps(seed_chain_break() if "--chain-break" in sys.argv else seed_storage_short() if "--storage-short" in sys.argv else seed()))

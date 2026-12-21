@@ -14,6 +14,7 @@ import sqlite3
 from datetime import datetime, time, timedelta, timezone
 from typing import Any
 
+from .display_settings import format_display_datetime
 from .incidents import sync_incident
 from .store import connect
 from app.clock import now as _now
@@ -39,14 +40,27 @@ def _check_cameras(now: datetime) -> list[dict[str, Any]]:
             "FROM cameras c WHERE c.archived_at IS NULL AND c.enabled=1 AND c.recording_enabled=1 AND EXISTS ("
             "SELECT 1 FROM coverage_intervals i WHERE i.camera_id=c.id AND i.coverage_kind!='expected_idle' AND (i.ends_at IS NULL OR i.ends_at>?)) "
             "ORDER BY c.name COLLATE NOCASE, c.id", (since,)).fetchall()
+        display = db.execute("SELECT time_zone,date_format,clock_format FROM site_display_settings WHERE singleton_id=1").fetchone()
     results = []
     for row in rows:
         passed = row["last_footage"] is not None and row["last_footage"] > since
+        last = _site_time(row["last_footage"], display)
         results.append(_result(f"camera:{row['id']}", "camera", row["name"], passed,
-                               f"{row['name']}: last footage {row['last_footage']}" if passed else
-                               f"{row['name']} has written no footage in the last day" + (f" (last footage {row['last_footage']})" if row["last_footage"] else ""),
-                               camera_id=row["id"]))
+                               f"{row['name']}: last footage {last}" if passed else
+                               f"{row['name']} has written no footage in the last day" + (f" (last footage {last})" if row["last_footage"] else ""),
+                               camera_id=row["id"], last_footage_at=row["last_footage"]))
     return results
+
+
+def _site_time(stored: str | None, display: Any) -> str | None:
+    """A stored time as the site writes its dates and times. The page showed it as stored, "2026-12-21T04:33:30.690867+00:00" (#741)."""
+    if not stored or display is None:
+        return stored
+    try:
+        moment = datetime.fromisoformat(stored.replace("Z", "+00:00"))
+        return format_display_datetime(moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc), display["time_zone"], display["date_format"], display["clock_format"])
+    except (ValueError, KeyError):
+        return stored
 
 
 def _check_footage_chains() -> list[dict[str, Any]]:

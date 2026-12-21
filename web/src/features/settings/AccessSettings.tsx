@@ -93,7 +93,8 @@ export function AccessSettings() {
               ))}
             </tbody>
           </table>
-        ) : <p className="muted">{sessions.isPending ? "Loading…" : "No active sessions."}</p>}
+        ) : sessions.isError ? <p className="notice" data-tone="bad" role="alert">The sessions could not be loaded: {failureText(sessions.error)}</p>
+          : <p className="muted">{sessions.isPending ? "Loading…" : "No active sessions."}</p>}
       </section>
 
       <section className="field-group" aria-label="API tokens">
@@ -129,7 +130,8 @@ export function AccessSettings() {
               ))}
             </tbody>
           </table>
-        ) : <p className="muted">{tokens.isPending ? "Loading…" : "No API tokens."}</p>}
+        ) : tokens.isError ? <p className="notice" data-tone="bad" role="alert">The API tokens could not be loaded: {failureText(tokens.error)}</p>
+          : <p className="muted">{tokens.isPending ? "Loading…" : "No API tokens."}</p>}
       </section>
       <SecretDialog secret={secret} title="API token created" notice="Copy this token now. It is shown once and cannot be retrieved later." onClose={() => setSecret(null)} />
       <Modal open={revoking !== null} onOpenChange={open => !open && setRevoking(null)} title={`Revoke ${revoking?.name ?? "token"}?`}

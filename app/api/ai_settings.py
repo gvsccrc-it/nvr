@@ -81,8 +81,12 @@ def ai_runtime_model_view() -> dict[str, object]:
 def get_ai_detection_config(camera_id: str, _: CurrentUser) -> dict[str, object]:
     row = ensure_ai_settings(camera_id)
     effective = effective_camera_config(camera_id) or {}
+    with connect() as db:
+        has_substream = db.execute("SELECT 1 FROM cameras WHERE id=? AND live_substream_url_ciphertext IS NOT NULL", (camera_id,)).fetchone() is not None
     return {
         "camera_id": camera_id,
+        # Set to the low-resolution stream and the camera has none: analysis runs on the main stream, and the page says so (#735)
+        "substream_missing": bool(effective.get("use_substream", True)) and not has_substream,
         "enabled": bool(effective.get("enabled", False)),
         "analysis_fps": effective.get("analysis_fps", 0.5),
         "confidence_threshold": effective.get("confidence_threshold", 0.55),

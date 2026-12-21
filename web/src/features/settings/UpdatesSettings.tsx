@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/api/client";
+import { useSiteDateTime } from "@/api/queries";
 import { failureText } from "@/features/admin/tabDraft";
 
 interface Release { version: string; tag: string; notes: string; url: string; published_at: string; image: string; schema_version: number | null; has_migrations: boolean | null }
@@ -19,7 +20,6 @@ interface Plan {
 }
 
 const KEY = ["admin", "updates"] as const;
-const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : "never");
 
 function Commands({ lines, label }: { lines: string[]; label: string }) {
   const [copied, setCopied] = useState(false);
@@ -34,6 +34,8 @@ function Commands({ lines, label }: { lines: string[]; label: string }) {
 
 /** Whether a newer release is out and what it changes, then the exact host commands to upgrade and to roll back. The NVR runs none of them. */
 export function UpdatesSettings() {
+  const siteTime = useSiteDateTime();
+  const when = (iso: string | null) => (iso ? siteTime(iso) : "never");
   const client = useQueryClient();
   const state = useQuery({ queryKey: KEY, queryFn: ({ signal }) => api<Updates>("/api/admin/updates", { signal }) });
   const [message, setMessage] = useState<string | null>(null);
@@ -135,7 +137,12 @@ export function UpdatesSettings() {
           <ul className="status-list">
             {data.history.map(item => (
               <li key={item.at}>
-                <strong>{item.from_version} to {item.to_version}</strong>{item.from_build && item.to_build ? <span className="muted"> (build {item.from_build.slice(0, 7)} to {item.to_build.slice(0, 7)})</span> : null}
+                {/* Builds between releases share a version number: "0.1.0 to 0.1.0" named nothing, so those are named by their builds (#741) */}
+                {item.from_version === item.to_version && item.from_build && item.to_build
+                  ? <strong>Version {item.to_version}, build {item.from_build.slice(0, 7)} to {item.to_build.slice(0, 7)}</strong>
+                  : item.from_version === item.to_version
+                    ? <strong>Version {item.to_version}, a newer build</strong>
+                    : <><strong>{item.from_version} to {item.to_version}</strong>{item.from_build && item.to_build ? <span className="muted"> (build {item.from_build.slice(0, 7)} to {item.to_build.slice(0, 7)})</span> : null}</>}
                 <span className="muted">{when(item.at)} · schema v{item.from_schema ?? "?"} to v{item.to_schema} · {item.migrations.length ? `migrations applied: ${item.migrations.map(migration => `${migration.version} ${migration.name}`).join(", ")}` : "no migrations"}</span>
               </li>
             ))}

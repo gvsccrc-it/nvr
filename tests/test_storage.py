@@ -44,6 +44,24 @@ class StorageApiTests(unittest.TestCase):
             else:os.environ[key]=value
         self.temporary.cleanup()
 
+    def test_a_missing_volume_does_not_report_the_disk_its_empty_folder_sits_on(self):
+        """#732: the folder is there and its disk is not mounted. Its free space was the default volume's, and its headroom read as kept."""
+        with patch("app.storage.os.path.ismount",return_value=False):
+            volumes={volume["id"]:volume for volume in self.client.get("/api/storage").json()["volumes"]}
+        archive,default=volumes["archive"],volumes["default"]
+        self.assertEqual(archive["state"],"missing")
+        self.assertEqual((archive["free_bytes"],archive["capacity_bytes"]),(None,None))
+        self.assertFalse(archive["headroom"]["below_headroom"])
+        self.assertEqual(archive["shares_disk_with"],[])
+        self.assertIsNotNone(default["free_bytes"])
+        self.assertEqual(default["shares_disk_with"],[])
+
+    def test_volumes_on_one_disk_say_so(self):
+        with patch("app.storage.os.path.ismount",return_value=True):
+            volumes={volume["id"]:volume for volume in self.client.get("/api/storage").json()["volumes"]}
+        self.assertEqual(volumes["archive"]["shares_disk_with"],["default"])
+        self.assertEqual(volumes["default"]["shares_disk_with"],["archive"])
+
     def test_admin_assigns_group_volume_and_sees_health_capacity_and_affected_cameras(self):
         result=self.client.put(f"/api/camera-groups/{self.group}/storage-volume",json={"volume_id":"archive"})
         self.assertEqual(result.status_code,200,result.text)

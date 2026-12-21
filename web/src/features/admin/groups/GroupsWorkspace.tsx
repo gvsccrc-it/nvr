@@ -57,7 +57,7 @@ export function GroupsWorkspace() {
                   <button type="button" className="row-select group-row" aria-current={group.id === selectedId ? "true" : undefined}
                           onClick={() => void guarded(() => { setSelectedId(group.id); setSection("general"); })}>
                     <span>{group.name}</span>
-                    <span className="muted">{policy} policy · {group.camera_count} in Live</span>
+                    <span className="muted">{policy} camera{policy === 1 ? "" : "s"} follow{policy === 1 ? "s" : ""} its settings · {group.camera_count} shown under it in Live</span>
                   </button>
                 </li>
               );

@@ -1,5 +1,5 @@
 // Real-browser journeys for the Operational status panel (#257): one section at a time, counts on the tabs, the worst first and the rest folded.
-const { test, expect, seedChainBreak, seedFixtures, seedStatus, signInNext } = require("./helpers.cjs");
+const { test, expect, seedChainBreak, seedFixtures, seedStatus, seedStorageShort, signInNext } = require("./helpers.cjs");
 
 const bar = page => page.getByRole("status", { name: "Operational status" });
 const drawer = page => page.getByRole("dialog", { name: "Operational status" });
@@ -88,4 +88,17 @@ test("a break in signed footage is acknowledged only with a note, and its incide
   await row.getByRole("textbox", { name: /What happened/ }).fill("Restored the database from last night's copy after the disk fault");
   await acknowledge.click();
   await expect(panel.getByText("No active incidents.")).toBeVisible();
+});
+
+test("the recording chip is not \"healthy\" while the disk cannot keep footage for as long as the policy asks (#731)", async ({ page }) => {
+  seedFixtures(1);
+  seedStorageShort();
+  await signInNext(page);
+  await expect(bar(page).getByRole("button", { name: "Recording: healthy" })).toHaveCount(0);
+  await bar(page).getByRole("button", { name: "Recording: storage short" }).click();
+  const panel = drawer(page);
+  await expect(panel.getByRole("tab", { name: /^Recording/ })).toHaveAttribute("aria-selected", "true");
+  await expect(panel.getByRole("tab", { name: /^Recording/ })).toContainText("1");
+  await expect(panel.getByText("can hold about 7 days at the current write rate, below its 30-day policy")).toBeVisible();
+  await expect(panel.getByText("Every enabled camera is being recorded.")).toBeVisible();
 });

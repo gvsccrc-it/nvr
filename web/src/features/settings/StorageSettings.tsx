@@ -12,8 +12,8 @@ interface Headroom {
   removed_24h_segments: number; removed_24h_bytes: number; short_bytes: number; last_checked_at: string | null; oldest_footage_days: number | null; longest_policy_days: number | null;
 }
 interface Volume {
-  id: string; headroom: Headroom; relative_path: string | null; state: string; free_bytes: number | null; capacity_bytes: number | null;
-  write_latency_ms: number | null; retention_at_risk: boolean; cameras: { id: string; name: string }[];
+  id: string; headroom: Headroom; relative_path: string | null; state: string; free_bytes: number | null; capacity_bytes: number | null; shares_disk_with?: string[];
+  write_latency_ms: number | null; retention_at_risk: boolean; cameras: { id: string; name: string; archived?: boolean }[];
 }
 interface Run { id: string; kind: string; status: string; created_at: string; finished_at: string | null; file_name: string | null; size_bytes: number | null; error: string | null }
 interface BackupStatus {
@@ -33,6 +33,14 @@ interface CameraForecast {
 interface Forecast { cameras: CameraForecast[]; disks: { volume_ids: string[]; free_bytes: number; budget_bytes: number; needed_bytes: number; fits: boolean }[]; warn_days: number; window_hours: number; note: string }
 
 /** States that need more than their one word (#479): the folder is there but the disk the NVR recorded to is not. */
+/** A volume the NVR cannot use now, said on its headroom card: the card used to read as if all was well (#732). */
+const NOT_THERE: Record<string, string> = {
+  missing: "This volume is missing: its folder is not there, or its disk is not mounted.",
+  unavailable: "This volume cannot be read.",
+  disk_not_mounted: "This volume's disk is not mounted.",
+  wrong_disk: "The disk at this volume belongs to another NVR.",
+};
+
 const VOLUME_STATE: Record<string, string> = { disk_not_mounted: "disk not mounted", wrong_disk: "another NVR's disk", read_only: "read only" };
 
 /** What forgetting a replaced disk's footage takes with it, in a sentence each; says so when nothing rests on it. */
@@ -144,7 +152,9 @@ function HeadroomCard({ volume, onSaved }: { volume: Volume; onSaved: () => void
       </form>
       {error ? <p className="field-error" role="alert">{error}</p> : null}
       {saved ? <p className="notice" data-tone="good" role="status">Headroom saved.</p> : null}
-      <ul className="status-list" aria-label={`Headroom status for ${volume.id}`}>
+      {NOT_THERE[volume.state] ? <p className="notice" data-tone="bad" role="alert">{NOT_THERE[volume.state]} Nothing can be recorded to it and no headroom is being kept on it until it is back.</p> : null}
+      {volume.shares_disk_with?.length ? <p className="muted">This volume is on the same disk as {volume.shares_disk_with.join(", ")}: the free space shown is one amount of room shared between them.</p> : null}
+      <ul className="status-list" aria-label={`Headroom status for ${volume.id}`} hidden={Boolean(NOT_THERE[volume.state])}>
         <li>Keeping {size(info.headroom_bytes)} free{info.headroom_is_default ? ` (the default: 5% of the volume, at least ${size(Math.min(info.headroom_default_bytes, 5 * GIB))})` : ""}. Free now: {size(volume.free_bytes)}.</li>
         {info.removing_oldest_footage || info.below_headroom
           ? <li data-tone="warn">Below the headroom now, so the oldest footage on this volume is being deleted to keep it free.</li> : <li>Above the headroom: nothing is being deleted for it.</li>}
@@ -220,7 +230,7 @@ export function StorageSettings() {
                   <td>{VOLUME_STATE[volume.state] ?? volume.state}{volume.retention_at_risk ? <span className="field-error"> · retention at risk</span> : null}</td>
                   <td>{size(volume.free_bytes)}{volume.capacity_bytes ? ` of ${size(volume.capacity_bytes)}` : ""}</td>
                   <td>{volume.write_latency_ms === null ? "—" : `${volume.write_latency_ms} ms`}</td>
-                  <td>{volume.cameras.length}</td>
+                  <td>{volume.cameras.filter(camera => !camera.archived).length}{volume.cameras.some(camera => camera.archived) ? <span className="muted"> · {volume.cameras.filter(camera => camera.archived).length} archived</span> : null}</td>
                 </tr>
               ))}
             </tbody>
@@ -294,7 +304,7 @@ export function StorageSettings() {
                     <td>{camera.policy_days} days</td>
                     <td>{camera.forecast_days === null ? "—" : `about ${Math.round(camera.forecast_days)} days`}</td>
                     <td>{camera.write_bytes_per_day ? `${size(camera.write_bytes_per_day)} a day` : "—"}</td>
-                    <td>{camera.message}{camera.below_policy && camera.days_until_shortfall !== null ? ` · ${camera.days_until_shortfall < 1 ? "the disk is already full or will be within a day" : `the disk fills in about ${Math.round(camera.days_until_shortfall)} days`}` : ""}</td>
+                    <td>{camera.message}{camera.below_policy && camera.days_until_shortfall !== null ? ` · ${camera.days_until_shortfall < 1 ? "the oldest footage is already removed early, or will be within a day" : `the oldest footage starts to be removed early in about ${Math.round(camera.days_until_shortfall)} days`}` : ""}</td>
                   </tr>
                 ))}
               </tbody>

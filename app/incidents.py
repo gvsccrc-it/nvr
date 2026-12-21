@@ -81,6 +81,8 @@ def sync_incident(
     details_json = json.dumps(details or {}, sort_keys=True)
     row = db.execute("SELECT * FROM incidents WHERE incident_key=?", (incident_key,)).fetchone()
     now = _now()
+    if active and (row is None or not row["fault_active"]) and _archived(db, camera_id):
+        return  # A reader that was still finishing when the camera was archived: nothing would ever end the incident it raises (#734)
     if active:
         if row is None:
             incident_id = str(uuid.uuid4())
@@ -113,6 +115,24 @@ def sync_incident(
             (now, now, details_json, row["id"]),
         )
         _event(db, row["id"], "recovered", details or {})
+
+
+def _archived(db: sqlite3.Connection, camera_id: str | None) -> bool:
+    return camera_id is not None and db.execute("SELECT 1 FROM cameras WHERE id=? AND archived_at IS NOT NULL", (camera_id,)).fetchone() is not None
+
+
+def close_for_camera(db: sqlite3.Connection, camera_id: str, reason: str) -> int:
+    """Recover every open incident of a camera that is no longer watched (archived), and return how many. Nothing will observe the
+    fault again, so nothing would ever recover it: one from 48 days before was still "active" on an archived camera (#734). It is an
+    ordinary recovery, with the reason in its details, so whoever was told of the fault is told it is over."""
+    rows = db.execute("SELECT id FROM incidents WHERE camera_id=? AND fault_active=1", (camera_id,)).fetchall()
+    now = _now()
+    details = {"reason": reason}
+    for row in rows:
+        db.execute("UPDATE incidents SET state='recovered',fault_active=0,last_seen_at=?,recovered_at=?,details_json=? WHERE id=?",
+                   (now, now, json.dumps(details, sort_keys=True), row["id"]))
+        _event(db, row["id"], "recovered", details)
+    return len(rows)
 
 
 def release_held(db: sqlite3.Connection, incident_id: str, details: dict[str, Any]) -> None:

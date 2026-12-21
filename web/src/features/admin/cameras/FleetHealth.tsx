@@ -28,8 +28,11 @@ function duration(seconds: number | null): string {
 }
 
 function pair(configured: number | null, measured: number | null, unit: string): string {
-  const show = (value: number | null) => (value === null ? NOT_REPORTED : `${Math.round(value * 10) / 10} ${unit}`);
-  return `${show(configured)} set · ${show(measured)} seen`;
+  // "Not reported set · Not reported seen" read as nonsense: each half says what it is, and both missing is said once (#741)
+  const show = (value: number | null) => (value === null ? null : `${Math.round(value * 10) / 10} ${unit}`);
+  const set = show(configured), seen = show(measured);
+  if (set === null && seen === null) return NOT_REPORTED;
+  return `${set === null ? "not reported by the camera" : `${set} set`} · ${seen === null ? "not measured yet" : `${seen} seen`}`;
 }
 
 const KEYS: Record<SortKey, (row: Row) => string | number | null> = {

@@ -1,8 +1,9 @@
 import * as Tabs from "@radix-ui/react-tabs";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { NavLink, useNavigate } from "react-router";
 import { create } from "zustand";
 import { ApiError } from "@/api/client";
+import { useScrollHint } from "@/lib/scrollHint";
 import { useAcknowledgeChainBreak, useAcknowledgeIncident, useCameras, useConsoleStatus, useExportJobs, useFailoverStatus, useOpenIncidents, type ConsoleSite, type FailoverStatus } from "@/api/queries";
 import type { Camera, Incident } from "@/api/types";
 import { Drawer } from "@/components/Drawer";
@@ -86,6 +87,8 @@ export function StatusArea() {
   const section = useStatusPanel(state => state.section);
   const setSection = useStatusPanel(state => state.show);
   const summary = summarize(cameras.data, incidents.data, jobs.data);
+  const chips = useRef<HTMLDivElement>(null);
+  useScrollHint(chips, summary.recording.label + summary.incidents.label + summary.jobs.label + summary.video.label);  // The last chip was cut off mid-word with nothing to show the row scrolls (#740)
   const unreachable = cameras.isError || incidents.isError;
   const maintenance = useMaintenance().data;
   const activeWindows = (maintenance?.windows ?? []).filter(window => window.state === "active");
@@ -101,7 +104,7 @@ export function StatusArea() {
   const alarmLabel = !counts ? "Alarms" : counts.new ? `${counts.new} new alarm${counts.new === 1 ? "" : "s"}` : openAlarms ? `${openAlarms} open alarm${openAlarms === 1 ? "" : "s"}` : "No open alarms";
   return (
     <>
-      <div className="status-area" role="status" aria-label="Operational status">
+      <div className="status-area" role="status" aria-label="Operational status" ref={chips}>
         {unreachable ? <Chip tone="bad" label="Status unavailable" onClick={() => setSection("incidents")} /> : null}
         <Chip tone={summary.recording.tone} label={summary.recording.label} onClick={() => setSection("recording")} />
         <Chip tone={summary.video.tone} label={summary.video.label} onClick={() => setSection("video")} />
@@ -256,7 +259,7 @@ function StatusDetails({ summary, focus, sites, failover, onClose }: { summary: 
   const downSites = sites.filter(site => site.state === "unreachable" || site.state === "refused");
   const tabs: TabInfo[] = [
     { id: "incidents", label: "Incidents", count: summary.incidents.open.length, tone: summary.incidents.tone },
-    { id: "recording", label: "Recording", count: summary.recording.failing.length + summary.recording.uncertain.length, tone: summary.recording.tone },
+    { id: "recording", label: "Recording", count: summary.recording.failing.length + summary.recording.uncertain.length + summary.recording.storage.length, tone: summary.recording.tone },
     { id: "video", label: "Live video", count: summary.video.cameras.length, tone: summary.video.tone },
     { id: "jobs", label: "Exports", count: summary.jobs.active.length + summary.jobs.failed.length, tone: summary.jobs.tone },
     { id: "maintenance", label: "Maintenance", count: windows.length, tone: windows.length ? "warn" : "neutral" },
@@ -282,7 +285,14 @@ function StatusDetails({ summary, focus, sites, failover, onClose }: { summary: 
       <Tabs.Content value="recording">
         <section aria-labelledby="status-recording" data-focused={focus === "recording"}>
           <h3 id="status-recording">Recording</h3>
-          <CameraList cameras={[...summary.recording.failing, ...summary.recording.uncertain]} empty="Every enabled camera is recording as its policy expects." />
+          {summary.recording.storage.length ? (
+            <div className="notice" data-tone="warn" role="status">
+              <p>Footage is being written, but the disk cannot keep it for as long as the retention policy asks:</p>
+              <ul className="plain-list">{summary.recording.storage.map(incident => <li key={incident.id}>{incident.summary}</li>)}</ul>
+              <p>Add storage or shorten the policy under Settings, Recording &amp; storage.</p>
+            </div>
+          ) : null}
+          <CameraList cameras={[...summary.recording.failing, ...summary.recording.uncertain]} empty={summary.recording.storage.length ? "Every enabled camera is being recorded." : "Every enabled camera is recording as its policy expects."} />
         </section>
       </Tabs.Content>
       <Tabs.Content value="video">

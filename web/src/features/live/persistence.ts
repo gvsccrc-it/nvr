@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { fetchLiveWorkspace, saveLiveWorkspace } from "@/api/queries";
 import type { Camera } from "@/api/types";
 import { fromSaved, toSaved } from "./arrangement";
@@ -32,11 +32,25 @@ export function useLiveWorkspacePersistence(cameras: Camera[] | undefined) {
     return () => controller.abort();
   }, [cameras, restored]);
 
+  // What the server holds, as text: the workspace as it was restored, then each save. Opening Live used to write the arrangement it had
+  // just read back to the server, every time (#738).
+  const held = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!restored) return;
+    if (!restored) {
+      held.current = null;
+      return;
+    }
+    const state = { ...toSaved(arrangement, dewarp), sidebar_collapsed: !sidebarOpen };
+    const text = JSON.stringify(state);
+    if (held.current === null) {
+      held.current = text;  // As restored: nothing has been changed yet
+      return;
+    }
+    if (held.current === text) return;
     const timer = window.setTimeout(() => {
-      const layout = toSaved(arrangement, dewarp);
-      void saveLiveWorkspace({ ...layout, sidebar_collapsed: !sidebarOpen }).catch(() => undefined);
+      held.current = text;
+      void saveLiveWorkspace(state).catch(() => { held.current = ""; });  // Not saved: the next change is sent whatever it is
     }, SAVE_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, [arrangement, sidebarOpen, dewarp, restored]);

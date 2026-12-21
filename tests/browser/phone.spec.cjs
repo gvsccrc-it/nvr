@@ -65,3 +65,31 @@ test("on a phone a focused Live camera fills the width", async ({ page }) => {
   expect(box.width, "the focused camera uses the screen width").toBeGreaterThanOrEqual(PHONE.width - 32);
   await expectOnScreen(page, tile.getByRole("button", { name: "Restore grid" }), "restore");
 });
+
+test("on a phone six Live cameras are two across, not three, so each is as large as the screen allows (#739)", async ({ page }) => {
+  seedFixtures(6);
+  await signInNext(page, "camera-operator");
+  await expect(page.getByRole("button", { name: /^Camera 001\b/ }).first()).toBeVisible();
+  for (const number of ["001", "002", "003", "004", "005", "006"]) {
+    const camera = page.getByRole("button", { name: new RegExp(`^Camera ${number}\\b`) }).first();
+    if (!(await camera.isVisible())) await page.getByRole("button", { name: "Show camera browser" }).tap();
+    await camera.tap();
+  }
+  await expect(page.locator(".tile[data-camera-id]")).toHaveCount(6);
+  await expect(page.locator(".grid")).toHaveAttribute("data-columns", "2");
+  await expect(page.locator(".grid")).toHaveAttribute("data-rows", "3");
+  const box = await page.locator(".tile[data-camera-id]").first().boundingBox();
+  expect(box.width, "a tile is close to half the screen").toBeGreaterThanOrEqual((PHONE.width - 32) / 2 - 8);
+});
+
+test("on a phone the workspace that is open is in view in the top bar, and the bar shows that it scrolls (#739)", async ({ page }) => {
+  seedFixtures(1);
+  await signInNext(page);
+  await page.goto("/settings/general");
+  const nav = page.getByRole("navigation", { name: "Workspaces" });
+  await expectOnScreen(page, nav.getByRole("link", { name: "Settings" }), "the open workspace's link");
+  await expect(nav).toHaveAttribute("data-more", "left");
+  await page.goto("/live");
+  await expectOnScreen(page, nav.getByRole("link", { name: "Live" }), "the open workspace's link");
+  await expect(nav).toHaveAttribute("data-more", "right");
+});
