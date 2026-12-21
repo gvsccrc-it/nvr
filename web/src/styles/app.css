@@ -46,6 +46,10 @@
 .shell-main:has(> .cases, > .insights) { overflow-y: auto; }
 
 .status-area { display: flex; gap: var(--n-space-1); margin-left: auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+/* A row that scrolls sideways fades at the edge where more is hidden (lib/scrollHint.ts; #739, #740) */
+.shell-nav[data-more="right"], .status-area[data-more="right"] { mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); }
+.shell-nav[data-more="left"], .status-area[data-more="left"] { mask-image: linear-gradient(to left, #000 calc(100% - 36px), transparent); }
+.shell-nav[data-more="leftright"], .status-area[data-more="leftright"] { mask-image: linear-gradient(to right, transparent, #000 36px, #000 calc(100% - 36px), transparent); }
 .status-chip {
   display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 var(--n-space-2);
   border: 1px solid var(--n-line); border-radius: 999px; background: var(--n-bg); color: var(--n-text);
@@ -143,10 +147,6 @@
   .status-area { order: 3; flex-basis: 100%; margin-left: 0; }
   .shell-nav { flex: 1; overflow-x: auto; scrollbar-width: none; }
   .shell-nav-link { padding: 0 var(--n-space-2); flex: none; }
-  /* The row scrolls sideways: its edge fades where more workspaces are hidden (#739) */
-  .shell-nav[data-more="right"] { mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); }
-  .shell-nav[data-more="left"] { mask-image: linear-gradient(to left, #000 calc(100% - 36px), transparent); }
-  .shell-nav[data-more="leftright"] { mask-image: linear-gradient(to right, transparent, #000 36px, #000 calc(100% - 36px), transparent); }
 }
 
 /* --- workspace: browser + canvas ------------------------------------------- */

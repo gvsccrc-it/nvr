@@ -5,6 +5,7 @@ import type { Me } from "@/api/types";
 import { BrandMark } from "@/components/BrandMark";
 import { applyBranding, applyTheme, forgetWorkspace, storedTheme } from "@/lib/appearance";
 import { StatusArea } from "@/features/status/StatusArea";
+import { useScrollHint } from "@/lib/scrollHint";
 import { UserMenu } from "./UserMenu";
 
 const DESTINATIONS = [
@@ -43,19 +44,7 @@ export function Shell({ me }: { me: Me }) {
   // On a phone the workspaces do not all fit and the row scrolls: the one that is open is brought into view, and the row's edges fade
   // where more is hidden ("Cameras" and "Settings" were off the screen with nothing to say so, #739).
   const nav = useRef<HTMLElement>(null);
-  useEffect(() => {
-    const row = nav.current;
-    if (!row) return;
-    row.querySelector<HTMLElement>('[aria-current="page"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    const mark = () => {
-      row.dataset.more = `${row.scrollLeft > 2 ? "left" : ""}${row.scrollLeft + row.clientWidth < row.scrollWidth - 2 ? "right" : ""}`;
-    };
-    mark();
-    row.addEventListener("scroll", mark, { passive: true });
-    const observer = new ResizeObserver(mark);
-    observer.observe(row);
-    return () => { row.removeEventListener("scroll", mark); observer.disconnect(); };
-  }, [workspace]);
+  useScrollHint(nav, workspace, '[aria-current="page"]');
 
   const destinations = DESTINATIONS.filter(destination => !destination.admin || me.role === "administrator");
   return (
