@@ -256,7 +256,7 @@ function StatusDetails({ summary, focus, sites, failover, onClose }: { summary: 
   const downSites = sites.filter(site => site.state === "unreachable" || site.state === "refused");
   const tabs: TabInfo[] = [
     { id: "incidents", label: "Incidents", count: summary.incidents.open.length, tone: summary.incidents.tone },
-    { id: "recording", label: "Recording", count: summary.recording.failing.length + summary.recording.uncertain.length, tone: summary.recording.tone },
+    { id: "recording", label: "Recording", count: summary.recording.failing.length + summary.recording.uncertain.length + summary.recording.storage.length, tone: summary.recording.tone },
     { id: "video", label: "Live video", count: summary.video.cameras.length, tone: summary.video.tone },
     { id: "jobs", label: "Exports", count: summary.jobs.active.length + summary.jobs.failed.length, tone: summary.jobs.tone },
     { id: "maintenance", label: "Maintenance", count: windows.length, tone: windows.length ? "warn" : "neutral" },
@@ -282,7 +282,14 @@ function StatusDetails({ summary, focus, sites, failover, onClose }: { summary: 
       <Tabs.Content value="recording">
         <section aria-labelledby="status-recording" data-focused={focus === "recording"}>
           <h3 id="status-recording">Recording</h3>
-          <CameraList cameras={[...summary.recording.failing, ...summary.recording.uncertain]} empty="Every enabled camera is recording as its policy expects." />
+          {summary.recording.storage.length ? (
+            <div className="notice" data-tone="warn" role="status">
+              <p>Footage is being written, but the disk cannot keep it for as long as the retention policy asks:</p>
+              <ul className="plain-list">{summary.recording.storage.map(incident => <li key={incident.id}>{incident.summary}</li>)}</ul>
+              <p>Add storage or shorten the policy under Settings, Recording &amp; storage.</p>
+            </div>
+          ) : null}
+          <CameraList cameras={[...summary.recording.failing, ...summary.recording.uncertain]} empty={summary.recording.storage.length ? "Every enabled camera is being recorded." : "Every enabled camera is recording as its policy expects."} />
         </section>
       </Tabs.Content>
       <Tabs.Content value="video">

@@ -129,6 +129,13 @@ function seedChainBreak() {
   return JSON.parse(result.stdout);
 }
 
+/** One open incident saying a camera's disk cannot keep its retention policy, and no other (#731). */
+function seedStorageShort() {
+  const result = spawnSync("python", ["-m", "tests.browser.seed_status", "--storage-short"], { cwd: process.cwd(), env: { PATH: process.env.PATH, ...FIXTURE_ENVIRONMENT }, encoding: "utf8", timeout: 60_000 });
+  assert.equal(result.status, 0, `seeding a retention shortfall failed: ${result.stderr || result.stdout}`);
+  return JSON.parse(result.stdout);
+}
+
 /** Give fixture camera `camera` a camera address, an ONVIF login and/or an ONVIF device address, for the hardening checks. */
 function weakenCamera(camera, { ip, onvifUser, onvifPassword, device } = {}) {
   const args = ["-m", "tests.browser.seed_hardening", "--camera", String(camera)];
@@ -214,4 +221,4 @@ async function settingsLink(page, label) {
   return link;
 }
 
-module.exports = { test: base, settingsLink, expect, FIXTURE_PASSWORD, seedFixtures, raiseAlarm, feedTamper, writeHistory, smartReading, weakenCamera, seedSearchTracks, seedPlates, seedFailover, seedTiering, seedTracking, seedDigest, seedHealth, seedStatus, seedChainBreak, seedOverlayTracks, signInNext, signInAs, trackLiveSockets, median, percentile, writeAcceptanceMeasurements };
+module.exports = { test: base, settingsLink, expect, FIXTURE_PASSWORD, seedFixtures, raiseAlarm, feedTamper, writeHistory, smartReading, weakenCamera, seedSearchTracks, seedPlates, seedFailover, seedTiering, seedTracking, seedDigest, seedHealth, seedStatus, seedChainBreak, seedStorageShort, seedOverlayTracks, signInNext, signInAs, trackLiveSockets, median, percentile, writeAcceptanceMeasurements };
