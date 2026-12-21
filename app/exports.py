@@ -3,6 +3,7 @@ from __future__ import annotations
 from app.child_env import child_environment
 
 import asyncio
+import errno
 import json
 import logging
 import os
@@ -871,6 +872,19 @@ def _record_cancelled(job: "_ExportJob") -> None:
         audit_record(db, requester, "export_cancelled", "export", job_id)
 
 
+def failure_reason(exc: BaseException) -> str:
+    """Why an export failed, for the person who asked for it. An operating-system error is put in words and never carries its number or
+    a path on the server: two exports on the reporting site read "[Errno 28] No space left on device" (#737)."""
+    if isinstance(exc, OSError) and exc.errno is not None:
+        if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+            return ("The disk that holds exports ran out of room while this export was being written. Free space there "
+                    "(delete old exports or footage, or add storage; Settings, Recording & storage shows how full it is), then retry the export.")
+        if exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+            return "The NVR is not allowed to write where exports are kept. Check that folder's permissions on the server, then retry the export."
+        return f"The export could not be written: {(exc.strerror or 'the disk reported an error').rstrip('.').lower()}. Retry the export; if it fails again, check the server's disks."
+    return str(exc)
+
+
 def _record_failed(job: "_ExportJob", exc: Exception) -> None:
     """A failed export leaves no files and says why, up to 500 characters."""
     job_id = job.id
@@ -879,9 +893,11 @@ def _record_failed(job: "_ExportJob", exc: Exception) -> None:
     partial_path = job.partial_path
     partial_path.unlink(missing_ok=True)
     final_path.unlink(missing_ok=True)
+    if isinstance(exc, OSError):
+        logging.getLogger(__name__).error("Export %s failed: %r", job_id, exc)  # The page gets the reason in words; the error as it was is kept here
     with connect() as db:
-        db.execute("UPDATE exports SET status='failed',error=?,updated_at=?,completed_at=? WHERE id=? AND status='running'", (str(exc)[:500], datetime.now(timezone.utc).isoformat(), datetime.now(timezone.utc).isoformat(), job_id))
-        audit_record(db, requester, "export_failed", "export", job_id, reason=str(exc)[:500])
+        db.execute("UPDATE exports SET status='failed',error=?,updated_at=?,completed_at=? WHERE id=? AND status='running'", (failure_reason(exc)[:500], datetime.now(timezone.utc).isoformat(), datetime.now(timezone.utc).isoformat(), job_id))
+        audit_record(db, requester, "export_failed", "export", job_id, reason=failure_reason(exc)[:500])
 
 
 class ExportManager:
