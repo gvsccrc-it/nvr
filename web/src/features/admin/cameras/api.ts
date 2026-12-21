@@ -61,6 +61,7 @@ export interface CameraAi {
   vehicle_confidence_threshold: number | null;
   effective_vehicle_confidence_threshold: number;
   use_substream: boolean;
+  substream_missing?: boolean;
   zones: Zone[];
   config_source: string;
   config_override: boolean;

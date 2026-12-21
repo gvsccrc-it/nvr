@@ -467,16 +467,27 @@ def _maintenance_pause(camera_id: str) -> str | None:
     return None if window is None else str(window["name"])
 
 
+RETRY_SECONDS = 5.0  # Before a stream that ended or failed is opened again
+RETRY_MAX_SECONDS = 300.0
+
+
+def retry_delay(failures: int) -> float:
+    """How long to wait before opening a camera's stream again after ``failures`` openings in a row that gave no frame: 5 s, then twice
+    as long each time, up to five minutes. A camera that could never be opened was tried every 5 s for ever, and each try recorded a
+    failure: 2,575 of them on one camera of the reporting site (#735). A stream that gave frames and then ended is opened again after 5 s."""
+    return min(RETRY_MAX_SECONDS, RETRY_SECONDS * 2 ** max(0, min(failures, 16) - 1))
+
+
 def _camera_source(camera_id: str, use_substream: bool) -> str:
     """The stream address FFmpeg is given: the host replaced by the address the camera address rule checked (#474). Blocking (a name is
-    looked up): run it in a thread."""
+    looked up): run it in a thread.
+
+    A camera set to be analysed on its low-resolution stream that has none is analysed on its main stream (the owner's decision on #735):
+    it used to fail here every few seconds for ever. The settings page says which stream is in use."""
     with connect() as db:
         camera = db.execute("SELECT stream_url_ciphertext,live_substream_url_ciphertext,public_address FROM cameras WHERE id=? AND enabled=1", (camera_id,)).fetchone()
     if camera is None:
         raise ValueError("Camera is disabled or unavailable")
-    ciphertext = camera["live_substream_url_ciphertext"] if use_substream else None
-    if use_substream and not ciphertext:
-        raise ValueError("Choose the main stream or configure a validated low-resolution stream first")
     return camera_stream.source_for(camera, prefer_substream=use_substream)
 
 
@@ -859,12 +870,15 @@ class DetectionManager:
         return self._clip_loaded
 
     async def _run(self, camera_id: str, config: dict[str, Any], detector: Any) -> None:
-        """Analyse one camera until the worker stops. A stream that fails or ends marks the camera failed, and is opened again 5 s later."""
+        """Analyse one camera until the worker stops. A stream that fails or ends marks the camera failed, and is opened again 5 s later;
+        one that keeps giving no frame at all is tried less and less often (``retry_delay``)."""
         provider = str(config["provider"])
         models = _FrameModels(await self._attribute_model(provider), await self._reid_model(provider), await self._clip_model())
         background: set[asyncio.Task[Any]] = set()  # The plate and face reads under way, kept until they finish
+        failures = 0  # Openings in a row that gave no frame
         try:
             while not self.stopping:
+                seen_frame = False
                 try:
                     seen_frame = await self._analyse_stream(camera_id, config, detector, models, background)
                     if not self.stopping:
@@ -874,7 +888,8 @@ class DetectionManager:
                 except Exception as exc:
                     reason = str(exc)[:240] or "Inference stream failed"
                     await self._db(set_camera_state, camera_id, "failed", reason)
-                    await asyncio.sleep(5)
+                    failures = 0 if seen_frame else failures + 1
+                    await asyncio.sleep(retry_delay(failures))
         finally:
             keyframes = self._keyframes.pop(camera_id, None)  # The camera's full-size decoder ends with its analysis
             if keyframes is not None:
