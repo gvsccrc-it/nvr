@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import shutil
+import threading
 import time
 import sqlite3
 import uuid
@@ -21,6 +22,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from .camera_stream import safe_stream_url  # Others import it from here still
+from .clock import stamp
 from .credentials import decrypt
 from .processes import end_process
 from .store import connect
@@ -66,8 +68,15 @@ def recordings_path() -> Path:
     return Path(os.environ.get("NVR_RECORDINGS_PATH", "/recordings")).resolve()
 
 
+MOTION_BUFFER_FOLDER = ".motion-buffer"
+
+
 def motion_buffer_path() -> Path:
-    return Path(os.environ.get("NVR_MOTION_BUFFER_PATH", "/tmp/nvr-motion-buffer")).resolve()
+    """Where motion-recorded cameras keep the seconds before an event. On the recordings disk unless NVR_MOTION_BUFFER_PATH says
+    otherwise (the owner's decision of 21 December 2026 on #723): it was ``/tmp``, in the container's own layer, which is the disk the
+    database is on, and one camera's buffer filled it. A name beginning with a dot: no camera's or volume's folder is called that."""
+    chosen = os.environ.get("NVR_MOTION_BUFFER_PATH", "").strip()
+    return Path(chosen).resolve() if chosen else recordings_path() / MOTION_BUFFER_FOLDER
 
 
 STREAM_LOG_LINES_PER_MINUTE = 20
@@ -401,7 +410,10 @@ class RecordingManager:
 
         self._run_folders_round = run_folders.Result()
         self._newest_segment: dict[Path, tuple[str, float]] = {}  # Per run folder: the newest segment's path, and when the folder was last listed
-        self._fresh_written: dict[str, float] = {}  # Per camera: when "video is arriving" was last written
+        self._fresh_written: dict[str, float] = {}  # Per camera: when "video is arriving" was last noted
+        self._fresh_pending: dict[str, str] = {}  # Per camera: the time noted and not yet in the database (written together, #721)
+        self._fresh_flushed = float("-inf")  # When those were last written
+        self._fresh_lock = threading.Lock()  # The watches of different cameras note theirs from different threads
         self._status_written: dict[str, tuple[tuple[object, ...], float]] = {}  # Per camera: the last state written, and when
         self._active_runs: set[Path] = set()  # The run folders recordings are writing to now: never touched by the pass over old ones (#484)
         self._unindexed: list[tuple[str, Path, Path]] = []  # Runs that ended while the database could not be written: (camera, list, folder)
@@ -417,6 +429,10 @@ class RecordingManager:
             await asyncio.to_thread(self._sweep_empty_run_folders, [row["id"] for row in rows])
         except Exception:  # noqa: BLE001 - tidying must never stop recording from starting
             logging.getLogger("nvr.recording").exception("Empty recording folders could not be cleared")
+        try:  # Before any camera starts: nothing is writing a buffer yet. One left by a recorder that was killed is on a disk that keeps it
+            await asyncio.to_thread(motion_buffer.clear_leftovers, motion_buffer_path())
+        except Exception:  # noqa: BLE001
+            logging.getLogger("nvr.recording").exception("The motion buffers a previous recorder left could not be cleared")
         for number, row in enumerate(rows):
             if number and number % STARTUP_BATCH == 0:
                 await asyncio.sleep(STARTUP_BATCH_PAUSE_SECONDS)  # A few at a time (#495)
@@ -668,13 +684,32 @@ class RecordingManager:
 
     def _mark_video_fresh(self, camera_id: str, at_most_every: float = 0.0) -> None:
         """Say that video is arriving now. ``at_most_every``: skipped when it was said that recently (the watch asks every two seconds;
-        "fresh" means within 45 s, and one write per camera every five seconds was the owner's choice on #279)."""
+        "fresh" means within 45 s, and five seconds for a camera was the owner's choice on #279).
+
+        Every camera's time is written in one transaction, at most every ``CAMERA_WRITE_SECONDS`` (#721, left to the agent by the owner on
+        21 December 2026). Each camera used to commit its own row: a commit for every camera every five seconds, 40 a second at 200
+        cameras, each taking the database's one write lock and rewriting a page of the small, busy ``cameras`` table. The time recorded
+        is still the moment the camera's video was seen; it reaches the database up to five seconds later, well inside the 45. A call
+        without ``at_most_every`` writes at once, as before."""
         now = time.monotonic()
-        if at_most_every and now - self._fresh_written.get(camera_id, float("-inf")) < at_most_every:
-            return
-        self._fresh_written[camera_id] = now
-        with connect() as db:
-            db.execute("UPDATE cameras SET last_video_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", (camera_id,))
+        with self._fresh_lock:
+            if at_most_every and now - self._fresh_written.get(camera_id, float("-inf")) < at_most_every:
+                return
+            self._fresh_written[camera_id] = now
+            self._fresh_pending[camera_id] = stamp()
+            if at_most_every and now - self._fresh_flushed < CAMERA_WRITE_SECONDS:
+                return  # Written with the others, by whichever camera's pass comes after the five seconds
+            batch, self._fresh_pending = self._fresh_pending, {}
+            self._fresh_flushed = now
+        try:
+            with connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                db.executemany("UPDATE cameras SET last_video_at=? WHERE id=?", [(at, camera) for camera, at in batch.items()])
+        except sqlite3.Error:
+            with self._fresh_lock:  # Not written: kept for the next pass, which tries again at once; a newer time for a camera stays
+                self._fresh_pending = {**batch, **self._fresh_pending}
+                self._fresh_flushed = float("-inf")
+            raise
 
     def _count_dropped(self, camera_id: str, name: str) -> None:
         if (key := f"{camera_id}/{name}") not in self._dropped:

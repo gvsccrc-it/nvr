@@ -191,7 +191,7 @@ def _same_disk(path: Path, folder: Path) -> bool | None:
 def breakdown(folder: Path | None = None) -> dict[str, Any]:
     """The NVR's own files on the data disk, by kind, largest first, with the recovery leftovers named one by one."""
     from . import backup
-    from .recording import motion_buffer_path
+    from .recording import motion_buffer_path, recordings_path
     from .store import database_path
 
     folder = (folder or data_folder()).resolve()
@@ -213,9 +213,12 @@ def breakdown(folder: Path | None = None) -> dict[str, Any]:
         counts[kind] += 1
         if kind == "recovery_leftovers":
             leftovers.append({"name": entry.name, "bytes": size})
+    recordings = recordings_path()
     for key, path in (("backups", backups_folder), ("temporary", motion_buffer_path())):
         if path == folder or folder in path.parents or not path.exists():
             continue  # Inside the data folder (counted above under its own name), or not there at all
+        if key == "temporary" and recordings in path.parents:
+            continue  # With the recordings, where it is by default: that disk's room is the storage page's, not this one's
         size = walk.size(path)
         if _same_disk(path, folder) is False:
             elsewhere[key] = {"path": str(path), "bytes": size}
