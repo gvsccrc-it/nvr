@@ -40,6 +40,22 @@ export function Shell({ me }: { me: Me }) {
     if (branding.data) applyBranding(branding.data, workspace);
   }, [branding.data, workspace]);
   useEffect(() => forgetWorkspace, []);
+  // On a phone the workspaces do not all fit and the row scrolls: the one that is open is brought into view, and the row's edges fade
+  // where more is hidden ("Cameras" and "Settings" were off the screen with nothing to say so, #739).
+  const nav = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const row = nav.current;
+    if (!row) return;
+    row.querySelector<HTMLElement>('[aria-current="page"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const mark = () => {
+      row.dataset.more = `${row.scrollLeft > 2 ? "left" : ""}${row.scrollLeft + row.clientWidth < row.scrollWidth - 2 ? "right" : ""}`;
+    };
+    mark();
+    row.addEventListener("scroll", mark, { passive: true });
+    const observer = new ResizeObserver(mark);
+    observer.observe(row);
+    return () => { row.removeEventListener("scroll", mark); observer.disconnect(); };
+  }, [workspace]);
 
   const destinations = DESTINATIONS.filter(destination => !destination.admin || me.role === "administrator");
   return (
@@ -49,7 +65,7 @@ export function Shell({ me }: { me: Me }) {
           <BrandMark branding={branding.data} />
           <span className="shell-app-name">{branding.data?.app_name ?? "Workplace NVR"}</span>
         </a>
-        <nav className="shell-nav" aria-label="Workspaces">
+        <nav className="shell-nav" aria-label="Workspaces" ref={nav}>
           {destinations.map(destination => (
             <NavLink key={destination.to} to={destination.to} className="shell-nav-link">
               {destination.label}

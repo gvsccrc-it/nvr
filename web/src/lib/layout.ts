@@ -11,6 +11,23 @@ export function autoGrid(count: number): { columns: number; rows: number } {
   return { columns: 4, rows: 4 };
 }
 
+/**
+ * The grid for a space of this shape. Wider than tall, it is the approved table. Taller than wide (a phone held upright), the table's
+ * three and four columns made tiles a third of a narrow screen wide under a blank band, so the grid that gives the largest tile is
+ * taken instead: six cameras are two columns of three (#739).
+ */
+export function autoGridFor(count: number, width: number, height: number, gap: number): { columns: number; rows: number } {
+  const table = autoGrid(count);
+  if (count <= 1 || width <= 0 || height <= 0 || width >= height) return table;
+  let best = table, bestWidth = fitTiles(width, height, table.columns, table.rows, gap).tileWidth;
+  for (let columns = 1; columns < table.columns; columns++) {
+    const rows = Math.ceil(count / columns);
+    const tile = fitTiles(width, height, columns, rows, gap).tileWidth;
+    if (tile > bestWidth) [best, bestWidth] = [{ columns, rows }, tile];
+  }
+  return best;
+}
+
 /** Largest 16:9 tile that fits the grid in the available space. */
 export function fitTiles(width: number, height: number, columns: number, rows: number, gap: number) {
   const byWidth = (width - gap * (columns - 1)) / columns;

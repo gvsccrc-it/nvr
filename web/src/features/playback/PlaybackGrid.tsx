@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Camera, TimelineCamera } from "@/api/types";
-import { autoGrid, fitTiles } from "@/lib/layout";
+import { autoGridFor, fitTiles } from "@/lib/layout";
 import { PlaybackTile } from "./PlaybackTile";
 import { usePlaybackStore } from "./store";
 
@@ -42,7 +42,7 @@ export function PlaybackGrid({ cameras, timeline }: { cameras: Map<string, Camer
       </div>
     );
   }
-  const { columns, rows } = enlargedId ? { columns: 1, rows: 1 } : autoGrid(shown.length);
+  const { columns, rows } = enlargedId ? { columns: 1, rows: 1 } : autoGridFor(shown.length, size.width, size.height, GAP);
   const { tileWidth, tileHeight } = fitTiles(size.width, size.height, columns, rows, GAP);
   return (
     <div ref={container} className="grid-area">

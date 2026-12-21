@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import type { Camera } from "@/api/types";
-import { autoGrid, fitTiles } from "@/lib/layout";
+import { autoGridFor, fitTiles } from "@/lib/layout";
 import { LOW_DATA_MAX_TILES } from "./bandwidth";
 import { useLiveStore } from "./store";
 import { VideoTile } from "./VideoTile";
@@ -67,7 +67,7 @@ export function LiveGrid({ cameras, onReplaceRequest }: { cameras: Map<string, C
     ? { columns: 1, rows: 1 }
     : arrangement.mode === "manual"
       ? { columns: Math.sqrt(arrangement.slots.length), rows: Math.sqrt(arrangement.slots.length) }
-      : autoGrid(positions.size);
+      : autoGridFor(positions.size, size.width, size.height, GAP);
   const { tileWidth, tileHeight } = fitTiles(size.width, size.height, columns, rows, GAP);
 
   function dropOnArea(event: DragEvent) {

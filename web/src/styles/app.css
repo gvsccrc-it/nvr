@@ -141,8 +141,12 @@
   .shell { grid-template-rows: auto minmax(0, 1fr); }
   .shell-header { flex-wrap: wrap; padding: var(--n-space-2); row-gap: var(--n-space-2); }
   .status-area { order: 3; flex-basis: 100%; margin-left: 0; }
-  .shell-nav { flex: 1; overflow-x: auto; }
-  .shell-nav-link { padding: 0 var(--n-space-2); }
+  .shell-nav { flex: 1; overflow-x: auto; scrollbar-width: none; }
+  .shell-nav-link { padding: 0 var(--n-space-2); flex: none; }
+  /* The row scrolls sideways: its edge fades where more workspaces are hidden (#739) */
+  .shell-nav[data-more="right"] { mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); }
+  .shell-nav[data-more="left"] { mask-image: linear-gradient(to left, #000 calc(100% - 36px), transparent); }
+  .shell-nav[data-more="leftright"] { mask-image: linear-gradient(to right, transparent, #000 36px, #000 calc(100% - 36px), transparent); }
 }
 
 /* --- workspace: browser + canvas ------------------------------------------- */
@@ -476,6 +480,9 @@
 .field-radio input { width: 16px; margin: 0 4px 0 0; }
 .test-ok { color: var(--n-good); }
 .tab-actions { display: flex; justify-content: flex-end; gap: var(--n-space-2); position: sticky; bottom: 0; padding: var(--n-space-2) 0; background: var(--n-bg); }
+/* A page that scrolls with padding of its own says how much (--tab-pad): the bar then sticks to the real bottom edge. It used to stop
+   above that padding, and the text scrolling past showed through the strip under it (#739) */
+.tab-actions { bottom: calc(-1 * var(--tab-pad, 0px)); padding-bottom: calc(var(--n-space-2) + var(--tab-pad, 0px)); margin-bottom: calc(-1 * var(--tab-pad, 0px)); }
 .details { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px var(--n-space-3); margin: 0; font-size: 13px; }
 .details dt { color: var(--n-muted); }
 .details dd { margin: 0; overflow-wrap: anywhere; }
@@ -602,7 +609,8 @@
 .settings-group .section-link { margin-left: var(--n-space-2); }
 .settings-none { margin: var(--n-space-2) var(--n-space-3); }
 .settings-picker { display: none; }
-.settings-page { min-height: 0; overflow-y: auto; padding: var(--n-space-4); display: grid; align-content: start; gap: var(--n-space-3); }
+select.settings-picker { min-height: 36px; padding: 0 var(--n-space-2); border: 1px solid var(--n-line); border-radius: var(--n-radius-small); background: var(--n-panel); color: inherit; font: inherit; min-width: 0; width: 100%; }
+.settings-page { --tab-pad: var(--n-space-4); min-height: 0; overflow-y: auto; padding: var(--n-space-4); display: grid; align-content: start; gap: var(--n-space-3); }
 .settings-title { margin: 0; font-size: 20px; }
 .settings-stack { display: grid; gap: var(--n-space-3); max-width: 900px; }
 .settings-block { max-width: 640px; }
@@ -628,8 +636,9 @@
   .settings-nav { display: none; }
   .settings-nav:has(.settings-none), .settings-find:not(:placeholder-shown) ~ .settings-nav { display: grid; max-height: 40vh; padding: 0; }
   .settings-find:not(:placeholder-shown) ~ .settings-picker { display: none; }
+select.settings-picker { min-height: 36px; padding: 0 var(--n-space-2); border: 1px solid var(--n-line); border-radius: var(--n-radius-small); background: var(--n-panel); color: inherit; font: inherit; min-width: 0; width: 100%; }
   .settings-picker { display: block; }
-  .settings-page { padding: var(--n-space-3); }
+  .settings-page { padding: var(--n-space-3); --tab-pad: var(--n-space-3); }
 }
 
 /* Video wall mode: every pixel for video. */
