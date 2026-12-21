@@ -31,6 +31,25 @@ test("opening Live with nothing clicked restores the saved workspace as it was",
   await expect(page.locator(".tile[data-camera-id]")).toHaveCount(1);
 });
 
+test("opening Live writes nothing to the server until something is changed (#738)", async ({ page }) => {
+  seedFixtures(3);
+  await signInNext(page);
+  await page.goto("/live");
+  await page.getByRole("button", { name: /^Camera 001\b/ }).click();
+  await expect.poll(async () => ((await (await page.request.get("/api/live/workspace")).json()).camera_ids ?? []).length).toBe(1);
+  const writes = [];
+  page.on("request", request => {
+    if (request.method() === "PUT" && new URL(request.url()).pathname === "/api/live/workspace") writes.push(request.postDataJSON());
+  });
+  await page.reload();
+  await expect(page.locator(".tile[data-camera-id]")).toHaveCount(1);
+  await page.waitForTimeout(2_000); // Well past the 600 ms a save waits
+  expect(writes).toEqual([]);
+  await page.getByRole("button", { name: /^Camera 002\b/ }).click();
+  await expect.poll(() => writes.length).toBe(1);
+  expect(writes[0].camera_ids.filter(Boolean)).toHaveLength(2);
+});
+
 test.describe("on a phone", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   test("a camera chosen before the workspace arrives is not hidden under the camera browser", async ({ page }) => {
