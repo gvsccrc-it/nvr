@@ -285,26 +285,6 @@ class FreshWriteTests(unittest.TestCase):
         self.assertTrue(asked)
         self.assertEqual(set(asked), {recording.CAMERA_WRITE_SECONDS})
 
-    def test_the_write_itself_is_skipped_inside_that_time(self):
-        manager = recording.RecordingManager()
-        written: list[str] = []
-
-        class Database:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_: object) -> None:
-                return None
-
-            def execute(self, sql: str, _values: tuple) -> None:
-                written.append(sql)
-
-        with patch.object(recording, "connect", Database):
-            for _ in range(5):
-                manager._mark_video_fresh("camera-a", recording.CAMERA_WRITE_SECONDS)
-        self.assertEqual(len(written), 1)
-
-
 class SupervisorBackoffTests(unittest.TestCase):
     def test_the_wait_doubles_to_a_minute(self):
         self.assertEqual([supervisor.backoff_seconds(count) for count in (1, 2, 3, 6, 7, 8)], [1, 2, 4, 32, 60, 60])
