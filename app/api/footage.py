@@ -13,7 +13,7 @@ from app.api.ai_settings import ai_runtime_model_view, ensure_ai_settings
 from app.camera_inventory import camera_view
 from app.principal import Administrator, CurrentUser, requires_scope
 from app.store import connect
-from app import footage_removal, track_privacy
+from app import footage_removal, incidents, track_privacy
 from app.health import recording_health
 from app.scheduling import effective_policy
 from app.preservation import HoldLimit, delete_segment as delete_preserved_segment, extend_segment_hold, get_segment_hold, preserve_segment, release_segment_hold
@@ -155,6 +155,7 @@ async def archive_camera(
                 "UPDATE cameras SET archived_at=?,enabled=0,recording_enabled=0,recording_status='archived',last_error=NULL,updated_at=? WHERE id=?",
                 (archived_at, archived_at, camera_id),
             )
+            incidents.close_for_camera(db, camera_id, "The camera was archived")
             audit_record(db, int(user["id"]), "archive", "camera", camera_id)
         return False
 

@@ -64,6 +64,16 @@ class IncidentApiTests(unittest.TestCase):
                 os.environ[key] = value
         self.temporary.cleanup()
 
+    def test_archiving_a_camera_recovers_its_open_incidents(self):
+        from app.incidents import sync_incident
+
+        with connect() as db:
+            sync_incident(db, incident_key=f"recording:{self.camera_id}", camera_id=self.camera_id, fault_type="recording_stopped", summary="Recording stopped", active=True)
+        self.active_user = principal(self.admin_id, "administrator", "administrator")
+        self.assertEqual(self.client.delete(f"/api/cameras/{self.camera_id}").status_code, 204)
+        with connect() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,fault_active FROM incidents").fetchone()), ("recovered", 0))
+
     def test_active_recording_fault_can_be_acknowledged_recovered_and_recur_after_restart(self):
         manager = RecordingManager()
         manager._sync_coverage(self.camera_id)
