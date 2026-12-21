@@ -22,7 +22,7 @@ class GuardCase(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.folder = Path(self.temporary.name)
         self.clock = 1_800_000_000.0
-        self.full = patch.object(motion_buffer, "_percent_full", lambda folder: 40.0)
+        self.full = patch.object(motion_buffer, "_tight", lambda folder: False)
         self.full.start()
 
     def tearDown(self):
@@ -84,7 +84,7 @@ class CapTests(GuardCase):
     def test_a_nearly_full_disk_shrinks_the_buffer_whatever_its_cap(self):
         for number in range(20):
             self.segment(number, 10 * MB, age=(20 - number) * 2)
-        with patch.object(motion_buffer, "_percent_full", lambda folder: 93.0):
+        with patch.object(motion_buffer, "_tight", lambda folder: True):
             verdict = self.guard(cap=1024 * MB).check(now=0, clock=self.clock)
         self.assertTrue(verdict.tight)
         self.assertLessEqual(verdict.held_bytes, max(motion_buffer.TIGHT_BYTES, motion_buffer.KEPT_NEWEST * 10 * MB))
@@ -106,6 +106,75 @@ class CapTests(GuardCase):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("NVR_MOTION_BUFFER_CAMERA_MB", None)
             self.assertEqual(motion_buffer.camera_cap_bytes(), 256 * MB)
+
+
+class TightTests(unittest.TestCase):
+    def test_nearly_full_is_little_free_room_not_a_share_used(self):
+        """The buffer is on the recordings disk, which is kept about 95% full on purpose: that is not "nearly full"."""
+        gigabyte = 1 << 30
+        self.assertEqual(motion_buffer.tight_below(60 * gigabyte), 2 * gigabyte)  # A small system disk: under 2 GB free
+        self.assertEqual(motion_buffer.tight_below(4000 * gigabyte), 80 * gigabyte)  # A 4 TB recordings disk: under 2%
+
+        def usage(total: int, free: int):
+            return type("Usage", (), {"total": total, "free": free, "used": total - free})()
+
+        with patch.object(motion_buffer.shutil, "disk_usage", lambda folder: usage(4000 * gigabyte, 200 * gigabyte)):
+            self.assertFalse(motion_buffer._tight(Path("/anywhere")))  # 95% full with its 5% headroom free
+        with patch.object(motion_buffer.shutil, "disk_usage", lambda folder: usage(4000 * gigabyte, 40 * gigabyte)):
+            self.assertTrue(motion_buffer._tight(Path("/anywhere")))
+        with patch.object(motion_buffer.shutil, "disk_usage", lambda folder: usage(60 * gigabyte, 6 * gigabyte)):
+            self.assertFalse(motion_buffer._tight(Path("/anywhere")))
+        with patch.object(motion_buffer.shutil, "disk_usage", lambda folder: usage(60 * gigabyte, gigabyte)):
+            self.assertTrue(motion_buffer._tight(Path("/anywhere")))
+
+    def test_a_disk_that_cannot_be_measured_is_not_called_full(self):
+        self.assertFalse(motion_buffer._tight(Path("/not/a/folder/anywhere")))
+
+
+class LocationTests(unittest.TestCase):
+    def test_the_buffer_is_on_the_recordings_disk_unless_the_setting_says_otherwise(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with patch.dict(os.environ, {"NVR_RECORDINGS_PATH": folder}):
+                os.environ.pop("NVR_MOTION_BUFFER_PATH", None)
+                self.assertEqual(recording.motion_buffer_path(), Path(folder).resolve() / ".motion-buffer")
+                with patch.dict(os.environ, {"NVR_MOTION_BUFFER_PATH": ""}):
+                    self.assertEqual(recording.motion_buffer_path(), Path(folder).resolve() / ".motion-buffer")
+                with patch.dict(os.environ, {"NVR_MOTION_BUFFER_PATH": folder + "/elsewhere"}):
+                    self.assertEqual(recording.motion_buffer_path(), Path(folder).resolve() / "elsewhere")
+
+    def test_buffers_a_killed_recorder_left_are_cleared_and_nothing_else_is(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for camera in ("camera-a", "camera-b"):
+                (root / camera).mkdir()
+            (root / "camera-a" / "live.m3u8").write_text("#EXTM3U\n")
+            (root / "camera-a" / "segment-000001.ts").write_bytes(b"x")
+            (root / "camera-b" / "segment-000009.ts").write_bytes(b"x")
+            (root / "someone-elses").mkdir()
+            (root / "someone-elses" / "keep.txt").write_text("keep")
+            (root / "a-file.txt").write_text("keep")
+            self.assertEqual(motion_buffer.clear_leftovers(root), 2)
+            self.assertEqual(sorted(path.name for path in root.iterdir()), ["a-file.txt", "someone-elses"])
+            self.assertTrue((root / "someone-elses" / "keep.txt").exists())
+            self.assertEqual(motion_buffer.clear_leftovers(root / "not-there"), 0)
+
+    def test_the_data_disk_report_leaves_out_a_buffer_that_is_with_the_recordings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "data").mkdir()
+            (root / "recordings" / ".motion-buffer" / "camera-a").mkdir(parents=True)
+            (root / "recordings" / ".motion-buffer" / "camera-a" / "segment-000001.ts").write_bytes(b"x" * 4096)
+            (root / "custom" / "camera-a").mkdir(parents=True)
+            (root / "custom" / "camera-a" / "segment-000001.ts").write_bytes(b"x" * 4096)
+            settings = {"NVR_DB_PATH": str(root / "data" / "state.sqlite3"), "NVR_RECORDINGS_PATH": str(root / "recordings"), "NVR_BACKUP_PATH": str(root / "data" / "backups")}
+            with patch.dict(os.environ, settings):
+                os.environ.pop("NVR_MOTION_BUFFER_PATH", None)
+                with_recordings = data_disk.breakdown(root / "data")
+                with patch.dict(os.environ, {"NVR_MOTION_BUFFER_PATH": str(root / "custom")}):
+                    custom = data_disk.breakdown(root / "data")
+            counted = lambda report: next((item["bytes"] for item in report["categories"] if item["key"] == "temporary"), 0) + sum(item["bytes"] for item in report["elsewhere"] if item["key"] == "temporary")  # noqa: E731
+            self.assertEqual(counted(with_recordings), 0)
+            self.assertGreaterEqual(counted(custom), 4096)
 
 
 class RunawayTests(GuardCase):
@@ -250,14 +319,14 @@ class SupervisorBackoffTests(unittest.TestCase):
 class WarningTests(unittest.TestCase):
     def test_the_disk_warning_names_the_buffer_when_it_holds_more_than_anything_in_the_data_folder(self):
         owned = {"categories": [{"key": "backups", "label": "Configuration backups", "bytes": 3_700 * MB, "entries": 7}],
-                 "elsewhere": [{"key": "temporary", "path": "/tmp/nvr-motion-buffer", "bytes": 16_000 * MB}]}
+                 "elsewhere": [{"key": "temporary", "path": "/var/buffer", "bytes": 16_000 * MB}]}
         text = data_disk.largest_use(owned)
-        self.assertIn("The motion buffer in /tmp/nvr-motion-buffer holds", text)
+        self.assertIn("The motion buffer in /var/buffer holds", text)
         self.assertNotIn("backups", text)
 
     def test_otherwise_it_names_the_largest_kind_as_before(self):
         owned = {"categories": [{"key": "backups", "label": "Configuration backups", "bytes": 3_700 * MB, "entries": 7}],
-                 "elsewhere": [{"key": "temporary", "path": "/tmp/nvr-motion-buffer", "bytes": 30 * MB}]}
+                 "elsewhere": [{"key": "temporary", "path": "/var/buffer", "bytes": 30 * MB}]}
         self.assertIn("configuration backups", data_disk.largest_use(owned))
         self.assertEqual(data_disk.largest_use({"categories": [], "elsewhere": []}), "")
 

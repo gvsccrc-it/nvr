@@ -12,8 +12,9 @@ the newest 51 of them were kept as asked, and 16 GB of buffer filled the disk th
   on an empty folder as after any interruption.
 * **A cap in bytes.** The oldest segments are removed while the camera's buffer is over its cap (``NVR_MOTION_BUFFER_CAMERA_MB``, 256
   by default). The newest few are never removed: they are the seconds before an event.
-* **A disk that is nearly full.** While the disk under the buffer is ``TIGHT_PERCENT`` full the cap is ``TIGHT_BYTES``: the buffer gives
-  way before the disk is full, whatever filled it.
+* **A disk that is nearly full.** While the disk under the buffer has less free than ``tight_below`` (2 GB, or 2% of a larger disk)
+  the cap is ``TIGHT_BYTES``: the buffer gives way before the disk is full, whatever filled it. It is a measure of free room and not
+  of how full the disk is, because the buffer is on the recordings disk by default and that disk is kept nearly full on purpose.
 
 Segments that FFmpeg should have removed long ago (it was killed, or could not) go by age.
 
@@ -31,7 +32,8 @@ from . import env_numbers
 
 OPEN_SECONDS = 60.0  # A segment is asked to be 2 s and ends at a keyframe: cameras' keyframes are seconds apart, never a minute
 SEGMENT_BYTES = 128 << 20  # 2 s of the heaviest camera stream is a few megabytes
-TIGHT_PERCENT = 90.0
+TIGHT_FREE_BYTES = 2 << 30
+TIGHT_FREE_SHARE = 0.02
 TIGHT_BYTES = 32 << 20
 KEPT_NEWEST = 5  # Never removed for the cap: about ten seconds
 STALE_SLACK_SECONDS = 300.0  # A segment this much older than the buffer is long is a leftover
@@ -78,7 +80,7 @@ class Guard:
             verdict.runaway = f"one piece of its stream grew to {size >> 20} MB where a few are expected"
         elif open_for > OPEN_SECONDS and clock - modified < WRITING_SECONDS:
             verdict.runaway = f"one piece of its stream was still being written after {open_for:.0f} s where 2 are expected"
-        verdict.tight = _percent_full(self.folder) >= TIGHT_PERCENT
+        verdict.tight = _tight(self.folder)
         cap = min(self.cap_bytes, TIGHT_BYTES) if verdict.tight else self.cap_bytes
         held = sum(size for _name, size, _modified in segments)
         oldest_kept = clock - self.keep_seconds - STALE_SLACK_SECONDS
@@ -115,9 +117,34 @@ class Guard:
         return sorted(found, key=lambda item: (len(item[0]), item[0]))
 
 
-def _percent_full(folder: Path) -> float:
+def tight_below(total_bytes: int) -> int:
+    """The free room under which a disk of this size is nearly full: 2 GB, or 2% of it when that is more."""
+    return max(TIGHT_FREE_BYTES, int(total_bytes * TIGHT_FREE_SHARE))
+
+
+def _tight(folder: Path) -> bool:
     try:
         usage = shutil.disk_usage(folder)
     except OSError:
-        return 0.0
-    return 100.0 * (usage.total - usage.free) / usage.total if usage.total else 0.0
+        return False
+    return usage.free < tight_below(usage.total)
+
+
+def clear_leftovers(root: Path) -> int:
+    """Remove the camera buffers a recorder that was killed left under ``root``, and return how many. Called before any camera starts.
+    In ``/tmp`` a new container began without them; on the recordings disk they would stay. Only a folder that holds a buffer (its
+    playlist or a segment) is removed: the setting can name any folder, and nothing else in it is touched."""
+    removed = 0
+    try:
+        children = [child for child in root.iterdir() if child.is_dir() and not child.is_symlink()]
+    except OSError:
+        return 0
+    for child in children:
+        try:
+            holds_buffer = (child / "live.m3u8").exists() or any(child.glob("segment-*.ts"))
+        except OSError:
+            continue
+        if holds_buffer:
+            shutil.rmtree(child, ignore_errors=True)
+            removed += 1
+    return removed

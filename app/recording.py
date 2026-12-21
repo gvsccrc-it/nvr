@@ -66,8 +66,15 @@ def recordings_path() -> Path:
     return Path(os.environ.get("NVR_RECORDINGS_PATH", "/recordings")).resolve()
 
 
+MOTION_BUFFER_FOLDER = ".motion-buffer"
+
+
 def motion_buffer_path() -> Path:
-    return Path(os.environ.get("NVR_MOTION_BUFFER_PATH", "/tmp/nvr-motion-buffer")).resolve()
+    """Where motion-recorded cameras keep the seconds before an event. On the recordings disk unless NVR_MOTION_BUFFER_PATH says
+    otherwise (the owner's decision of 21 December 2026 on #723): it was ``/tmp``, in the container's own layer, which is the disk the
+    database is on, and one camera's buffer filled it. A name beginning with a dot: no camera's or volume's folder is called that."""
+    chosen = os.environ.get("NVR_MOTION_BUFFER_PATH", "").strip()
+    return Path(chosen).resolve() if chosen else recordings_path() / MOTION_BUFFER_FOLDER
 
 
 STREAM_LOG_LINES_PER_MINUTE = 20
@@ -417,6 +424,10 @@ class RecordingManager:
             await asyncio.to_thread(self._sweep_empty_run_folders, [row["id"] for row in rows])
         except Exception:  # noqa: BLE001 - tidying must never stop recording from starting
             logging.getLogger("nvr.recording").exception("Empty recording folders could not be cleared")
+        try:  # Before any camera starts: nothing is writing a buffer yet. One left by a recorder that was killed is on a disk that keeps it
+            await asyncio.to_thread(motion_buffer.clear_leftovers, motion_buffer_path())
+        except Exception:  # noqa: BLE001
+            logging.getLogger("nvr.recording").exception("The motion buffers a previous recorder left could not be cleared")
         for number, row in enumerate(rows):
             if number and number % STARTUP_BATCH == 0:
                 await asyncio.sleep(STARTUP_BATCH_PAUSE_SECONDS)  # A few at a time (#495)
