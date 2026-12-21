@@ -28,7 +28,7 @@ from .motion import MotionClipAssembler
 from .onvif_events import CameraMotionEvent, subscribe_and_pull
 from .server_motion import FRAME_HEIGHT, FRAME_WIDTH, FrameMotionDetector
 from .scheduling import effective_policy
-from . import camera_destination, camera_health, camera_stream, coverage, housekeeping, metrics, tamper, viewing_audit
+from . import camera_destination, camera_health, camera_stream, coverage, housekeeping, metrics, motion_buffer, tamper, viewing_audit
 from .health import recording_health
 from .incidents import sync_incident
 
@@ -122,9 +122,18 @@ async def _stream_fault(source: str) -> str:
     return "stream_error"
 
 
+MOTION_SEGMENT_SECONDS = 2
+MOTION_GUARD_SECONDS = 5.0  # Between looks at what a camera's buffer holds on disk (app/motion_buffer.py)
+
+
+def _motion_list_size(row: sqlite3.Row) -> int:
+    """How many segments the rolling buffer keeps: the seconds before and after an event, and a minute more."""
+    return min(1024, max(40, int((row["motion_pre_roll_seconds"] + row["motion_post_roll_seconds"] + 60) / MOTION_SEGMENT_SECONDS)))
+
+
 def _motion_buffer_args(executable: str, spool: Path, row: sqlite3.Row) -> list[str]:
     """FFmpeg's command line for the rolling motion buffer: copy the video (and audio when on) into a short HLS playlist in ``spool``."""
-    list_size = min(1024, max(40, int((row["motion_pre_roll_seconds"] + row["motion_post_roll_seconds"] + 60) / 2)))
+    list_size = _motion_list_size(row)
     return [
         executable, "-hide_banner", "-nostats", "-loglevel", "warning", "-progress", "pipe:1",
         *camera_stream.input_args(),  # The camera: its login on standard input, camera protocols only (#650)
@@ -895,7 +904,8 @@ class RecordingManager:
                     ),
                     name=f"server-motion-{camera_id}",
                 )
-            await self._watch_motion_buffer(camera_id, proc, spool, assembler, source)
+            guard = motion_buffer.Guard(spool, keep_seconds=_motion_list_size(row) * MOTION_SEGMENT_SECONDS)
+            await self._watch_motion_buffer(camera_id, proc, spool, assembler, source, guard)
         except asyncio.CancelledError:
             raise
         except (OSError, ValueError):
@@ -910,10 +920,29 @@ class RecordingManager:
             shutil.rmtree(spool, ignore_errors=True)
         return True
 
-    async def _watch_motion_buffer(self, camera_id: str, proc: asyncio.subprocess.Process, spool: Path, assembler: MotionClipAssembler, source: str) -> None:
-        """Poll the clip assembler once a second until the manager stops or FFmpeg exits; a fresh segment marks the video live."""
+    async def _watch_motion_buffer(self, camera_id: str, proc: asyncio.subprocess.Process, spool: Path, assembler: MotionClipAssembler, source: str,
+                                   guard: "motion_buffer.Guard | None" = None) -> None:
+        """Poll the clip assembler once a second until the manager stops or FFmpeg exits; a fresh segment marks the video live. Every few
+        seconds ``guard`` looks at what the buffer holds on disk: it removes what is over the camera's cap, and when the stream has
+        stopped dividing into segments this FFmpeg is ended, to be started again on an empty folder (#723)."""
+        looked = time.monotonic()
         while not self.stopping:
             await assembler.poll()
+            if guard is not None and time.monotonic() - looked >= MOTION_GUARD_SECONDS:
+                looked = time.monotonic()
+                verdict = await asyncio.to_thread(guard.check)
+                if verdict.removed:
+                    logging.getLogger("nvr.recording").warning("Camera %s: removed %d of the motion buffer's oldest segments (%d MB) to keep it under its limit%s", camera_id, verdict.removed,
+                                   verdict.removed_bytes >> 20, " (the disk it is on is nearly full)" if verdict.tight else "")
+                if verdict.runaway and proc.returncode is None:
+                    logging.getLogger("nvr.recording").error("Camera %s: the motion buffer was restarted: %s", camera_id, verdict.runaway)
+                    with contextlib.suppress(ProcessLookupError):
+                        proc.kill()
+                    try:
+                        await asyncio.to_thread(self._set_status, camera_id, "reconnecting", f"The motion buffer was restarted: {verdict.runaway}", fault="stream_error")
+                    except sqlite3.Error as exc:
+                        self._database_unavailable(camera_id, exc)
+                    break
             # A write waits for the database's lock: in a thread, so that a wait never stops every camera's recording and the heartbeat.
             try:
                 if await asyncio.to_thread(newest_is_fresh, spool, "segment-*.ts"):

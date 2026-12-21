@@ -283,7 +283,18 @@ def _largest_owned() -> str:
         owned = report()["owned"]
     except Exception:  # noqa: BLE001 - the warning matters more than the detail
         return ""
-    if not owned["categories"]:
+    return largest_use(owned)
+
+
+def largest_use(owned: dict[str, Any]) -> str:
+    """The NVR's largest use of the disk, for the warning. The motion buffer is in the container's own layer by default: another file
+    system to the NVR, and the same host disk. A buffer of 16 GB filled that disk while the warning named the configuration backups, the
+    largest thing it could see (#723): the buffer is named when it holds more than anything in the data folder."""
+    top = owned["categories"][0] if owned["categories"] else None
+    buffer = next((item for item in owned.get("elsewhere", []) if item["key"] == "temporary"), None)
+    if buffer is not None and buffer["bytes"] > (top["bytes"] if top else 0):
+        return (f" The motion buffer in {buffer['path']} holds {_megabytes(buffer['bytes'])}: it is on another file system, which Docker may keep "
+                "on this same disk.")
+    if top is None:
         return ""
-    top = owned["categories"][0]
     return f" The NVR's largest use of it: {top['label'].split(' (')[0].lower()}, {_megabytes(top['bytes'])}."
