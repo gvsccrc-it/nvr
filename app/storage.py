@@ -228,6 +228,7 @@ def storage_status(max_age: float = 0.0) -> dict[str, object]:
     with connect() as db:
         cameras = db.execute("SELECT c.id,c.name,c.recording_status,c.last_error,g.storage_volume_id FROM cameras c LEFT JOIN camera_groups g ON g.id=c.group_id").fetchall()
     result=[]
+    devices: dict[str, int]={}  # The disk under each volume that is there, to say which volumes share one
     minimum_free=env_numbers.whole_number("NVR_STORAGE_PRESSURE_FREE_BYTES", 1 << 30, 0, 1 << 40)
     for name, relative in volumes.items():
         try:
@@ -243,6 +244,12 @@ def storage_status(max_age: float = 0.0) -> dict[str, object]:
             with connect() as db:
                 pressure_below=pressure_threshold(db,[camera["id"] for camera in cameras if (camera["storage_volume_id"] or "default")==name],minimum_free)
             state="missing" if not exists or not mounted else "wrong_disk" if marker==volume_marker.WRONG_DISK else "disk_not_mounted" if marker==volume_marker.UNMARKED else "read_only" if not writable else "slow" if write_latency is not None and write_latency>250 else "pressure" if free is not None and free<pressure_below else "healthy"
+            if state=="missing":
+                # A folder that is there while its disk is not mounted sits on another disk: its numbers were that disk's, so a missing
+                # volume showed the default volume's free space and a headroom "kept" (#732)
+                free=None; capacity=None
+            else:
+                devices[name]=os.stat(path).st_dev
         except (OSError,ValueError):
             path=recordings_path()/relative
             exists=path.is_dir(); mounted=False; writable=False; write_latency=None; free=None; capacity=None; state="unavailable"; pressure_below=minimum_free
@@ -251,6 +258,9 @@ def storage_status(max_age: float = 0.0) -> dict[str, object]:
         with connect() as db:
             headroom_status=headroom.status(db,name,capacity,free,volumes)
         result.append({"id":name,"headroom":headroom_status,"relative_path":relative,"exists":exists,"mounted":mounted,"writable":writable,"write_latency_ms":write_latency,"capacity_bytes":capacity,"free_bytes":free,"pressure_below_bytes":pressure_below,"state":state,"retention_at_risk":at_risk,"cameras":assigned})
+    for volume in result:
+        # Two volumes on one disk report the same free space: it is one amount of room, not two (#732)
+        volume["shares_disk_with"]=sorted(other for other, device in devices.items() if other!=volume["id"] and devices.get(volume["id"])==device)
     unconfigured={camera["storage_volume_id"] for camera in cameras if camera["storage_volume_id"] and camera["storage_volume_id"] not in volumes}
     for name in sorted(unconfigured):
         assigned=[dict(id=camera["id"],name=camera["name"],recording_status=camera["recording_status"],last_error=camera["last_error"]) for camera in cameras if camera["storage_volume_id"]==name]
