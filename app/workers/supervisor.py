@@ -52,6 +52,13 @@ SUMMARIES = {
 FAULT_TYPES = {"ai": "ai_worker"}
 
 
+def backoff_seconds(failures: int) -> float:
+    """The wait before a worker's next start after ``failures`` exits in a row: 1 s doubling to a minute. The doubling stops at the
+    minute: it was 2 to the power of the count, and past a thousand exits in a row (a full disk, #723) that number no longer fits a
+    float, so every pass of the watch raised ``OverflowError`` and the worker was never started again."""
+    return min(BACKOFF_MAX_SECONDS, BACKOFF_BASE_SECONDS * 2 ** min(max(failures, 1) - 1, 16))
+
+
 def end_group(process: subprocess.Popen) -> bool:
     """End every process still in the worker's process group (its FFmpeg children and anything else it started); True if there were any.
 
@@ -184,7 +191,7 @@ class Supervisor:
     def _exited(self, worker: Worker, code: int, now: float) -> None:
         worker.process = None
         worker.consecutive_failures += 1
-        delay = min(BACKOFF_MAX_SECONDS, BACKOFF_BASE_SECONDS * 2 ** (worker.consecutive_failures - 1))
+        delay = backoff_seconds(worker.consecutive_failures)
         if code == db_health.DAMAGED_EXIT or db_health.damage_reported():
             # Restarting cannot help until the file is restored: a few tries an hour, not one every few seconds (#453: 560 restarts a day).
             delay = DAMAGED_BACKOFF_SECONDS
