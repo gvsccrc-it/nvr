@@ -30,6 +30,9 @@ interface Worker {
   restarts_24h?: number; last_exit_at?: string | null; last_exit_reason?: string | null;
 }
 
+/** Cameras in use, with the archived ones apart: "34 cameras" counted 23 that were archived (#741). */
+const cameraCount = (all: number, archived: number) => `${all - archived} camera${all - archived === 1 ? "" : "s"}${archived ? ` (and ${archived} archived)` : ""}`;
+
 const times = (count: number) => `${count.toLocaleString()} time${count === 1 ? "" : "s"}`;
 
 /** One worker on the status page (#733): its state once, and for one that has stopped, how often in the last day against all time, when
@@ -51,6 +54,7 @@ interface SystemStatus {
   workers: Worker[];
   configured_administrators: number;
   configured_cameras: number;
+  archived_cameras?: number;
   self_test: { passed: boolean; finished_at: string; results: { passed: boolean | null }[] } | null;
   database_size?: { bytes: number; log_bytes: number; tables: { name: string; bytes: number }[] | null; measured_at: string | null; other_bytes: number; free_bytes: number };
   data_disk?: DataDisk;
@@ -213,7 +217,7 @@ export function GeneralSettings() {
         <h2 className="field-heading">System status</h2>
         {system.data ? (
           <>
-            <p>Version {system.data.version} · {system.data.application_status === "healthy" ? "All workers running" : "Degraded"} · {system.data.configured_cameras} cameras · {system.data.configured_administrators} administrators</p>
+            <p>Version {system.data.version} · {system.data.application_status === "healthy" ? "All workers running" : "Degraded"} · {cameraCount(system.data.configured_cameras, system.data.archived_cameras ?? 0)} · {system.data.configured_administrators} administrator{system.data.configured_administrators === 1 ? "" : "s"}</p>
             <ul className="plain-list">
               {system.data.workers.map(worker => <li key={worker.name}>{workerLine(worker)}</li>)}
             </ul>

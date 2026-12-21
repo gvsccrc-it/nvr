@@ -6,6 +6,7 @@ import { disableNativePush } from "@/native/push";
 import { forgetThisPhone, resumeFromSecureStorage } from "@/native/session";
 import type { Lens } from "@/features/dewarp/geometry";
 import type { Branding, MfaChallenge, Camera, CameraGroup, DisplaySettings, ExportJob, ExportLimits, ExportRequest, Incident, LiveWorkspaceState, Me, PlaybackTimeline, RedactionEdit, RedactionReview, SavedView, ThemePreference } from "./types";
+import { formatSiteDateTime } from "@/lib/zonedTime";
 import { OFF_RECHECK_MS, pollEvery } from "./polling";
 
 export const keys = {
@@ -298,6 +299,13 @@ export function useDisplaySettings() {
     queryFn: ({ signal }) => api<DisplaySettings>("/api/settings/display", { signal }),
     staleTime: 60_000,
   });
+}
+
+/** A stored time written as the site writes its dates and times (Settings, General), for pages that are not Playback. Several pages used the
+ * browser's own format, so one site showed three styles of date (#741). Until the settings have loaded it is the browser's format. */
+export function useSiteDateTime(): (iso: string, seconds?: boolean) => string {
+  const display = useDisplaySettings().data;
+  return (iso, seconds = false) => (display ? formatSiteDateTime(Date.parse(iso), display, seconds) : new Date(iso).toLocaleString());
 }
 
 /**

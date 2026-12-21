@@ -16,7 +16,8 @@ const DETAIL_LABEL: Record<(typeof DETAILS)[number], string> = {
   default_purpose: "Purpose of the site default policy", default_legal_basis: "Legal basis of the site default policy",
 };
 
-const megabytes = (bytes: number) => `${(bytes / 1_000_000).toFixed(1)} MB`;
+/** In the unit that reads best: "13887.9 MB" was 13.9 GB (#741). */
+const megabytes = (bytes: number) => (bytes >= 1_000_000_000 ? `${(bytes / 1_000_000_000).toFixed(1)} GB` : `${(bytes / 1_000_000).toFixed(1)} MB`);
 
 function PolicyRow({ policy, onSaved, onError }: { policy: Policy; onSaved: () => void; onError: (text: string) => void }) {
   const [purpose, setPurpose] = useState(policy.purpose);
@@ -99,7 +100,7 @@ export function PrivacySettings() {
           <thead><tr><th>Day</th><th>Camera</th><th>Recordings</th><th>Size</th><th>Kept for</th><th>Purpose</th></tr></thead>
           <tbody>
             {(deletions.data ?? []).map(item => (
-              <tr key={`${item.camera_id}-${item.day}`}><td>{item.day}</td><td>{item.camera_name}</td><td>{item.segments}</td><td>{megabytes(item.bytes)}</td><td>{item.retention_days} days</td><td>{item.purpose || "Not recorded"}</td></tr>
+              <tr key={`${item.camera_id}-${item.day}`}><td>{item.day}</td><td>{item.camera_name}</td><td>{item.segments}</td><td>{megabytes(item.bytes)}</td><td>{item.retention_days} days</td><td>{item.purpose || <span className="muted">No purpose entered for this policy (set it above)</span>}</td></tr>
             ))}
             {deletions.data?.length === 0 ? <tr><td colSpan={6} className="muted">Nothing has been deleted automatically yet.</td></tr> : null}
           </tbody>

@@ -469,6 +469,11 @@
 .field-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--n-space-2); }
 .segmented { display: flex; flex-wrap: wrap; gap: var(--n-space-3); }
 .segmented label, .check { display: flex; align-items: center; gap: 6px; }
+/* One option to a line, its button beside its own name: without this each button sat at the end of the option before it (#741) */
+.stack { display: grid; gap: var(--n-space-2); }
+.field-radio { display: block; padding-left: 24px; text-indent: -24px; }
+.field-radio > * { text-indent: 0; }
+.field-radio input { width: 16px; margin: 0 4px 0 0; }
 .test-ok { color: var(--n-good); }
 .tab-actions { display: flex; justify-content: flex-end; gap: var(--n-space-2); position: sticky; bottom: 0; padding: var(--n-space-2) 0; background: var(--n-bg); }
 .details { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px var(--n-space-3); margin: 0; font-size: 13px; }
@@ -585,7 +590,10 @@
 /* --- settings ------------------------------------------------------------------------ */
 .settings-workspace { height: 100%; display: grid; grid-template-columns: 220px minmax(0, 1fr); min-height: 0; }
 .settings-side { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; border-right: 1px solid var(--n-line); background: var(--n-panel); }
-.settings-find { margin: var(--n-space-3) var(--n-space-2) 0; }
+.settings-find {
+  margin: var(--n-space-3) var(--n-space-2) 0; min-height: 34px; padding: 0 var(--n-space-2); min-width: 0;
+  border: 1px solid var(--n-line); border-radius: var(--n-radius-small); background: var(--n-panel); color: inherit; font: inherit;
+}
 .settings-nav { display: grid; align-content: start; gap: 2px; padding: var(--n-space-3) var(--n-space-2); overflow-y: auto; }
 .settings-group { display: grid; gap: 2px; }
 .settings-group > summary { cursor: pointer; padding: 6px var(--n-space-3); font-size: 12px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.04em; color: var(--n-muted); border-radius: var(--n-radius-small); }

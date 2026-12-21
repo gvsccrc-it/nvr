@@ -13,7 +13,7 @@ interface Headroom {
 }
 interface Volume {
   id: string; headroom: Headroom; relative_path: string | null; state: string; free_bytes: number | null; capacity_bytes: number | null; shares_disk_with?: string[];
-  write_latency_ms: number | null; retention_at_risk: boolean; cameras: { id: string; name: string }[];
+  write_latency_ms: number | null; retention_at_risk: boolean; cameras: { id: string; name: string; archived?: boolean }[];
 }
 interface Run { id: string; kind: string; status: string; created_at: string; finished_at: string | null; file_name: string | null; size_bytes: number | null; error: string | null }
 interface BackupStatus {
@@ -230,7 +230,7 @@ export function StorageSettings() {
                   <td>{VOLUME_STATE[volume.state] ?? volume.state}{volume.retention_at_risk ? <span className="field-error"> · retention at risk</span> : null}</td>
                   <td>{size(volume.free_bytes)}{volume.capacity_bytes ? ` of ${size(volume.capacity_bytes)}` : ""}</td>
                   <td>{volume.write_latency_ms === null ? "—" : `${volume.write_latency_ms} ms`}</td>
-                  <td>{volume.cameras.length}</td>
+                  <td>{volume.cameras.filter(camera => !camera.archived).length}{volume.cameras.some(camera => camera.archived) ? <span className="muted"> · {volume.cameras.filter(camera => camera.archived).length} archived</span> : null}</td>
                 </tr>
               ))}
             </tbody>

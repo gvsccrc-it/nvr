@@ -226,7 +226,7 @@ def storage_status(max_age: float = 0.0) -> dict[str, object]:
     result reuse a test that recent instead of repeating it on each request or scrape (#280). The default is a fresh test."""
     volumes = configured_volumes()
     with connect() as db:
-        cameras = db.execute("SELECT c.id,c.name,c.recording_status,c.last_error,g.storage_volume_id FROM cameras c LEFT JOIN camera_groups g ON g.id=c.group_id").fetchall()
+        cameras = db.execute("SELECT c.id,c.name,c.recording_status,c.last_error,c.archived_at,g.storage_volume_id FROM cameras c LEFT JOIN camera_groups g ON g.id=c.group_id").fetchall()
     result=[]
     devices: dict[str, int]={}  # The disk under each volume that is there, to say which volumes share one
     minimum_free=env_numbers.whole_number("NVR_STORAGE_PRESSURE_FREE_BYTES", 1 << 30, 0, 1 << 40)
@@ -253,7 +253,7 @@ def storage_status(max_age: float = 0.0) -> dict[str, object]:
         except (OSError,ValueError):
             path=recordings_path()/relative
             exists=path.is_dir(); mounted=False; writable=False; write_latency=None; free=None; capacity=None; state="unavailable"; pressure_below=minimum_free
-        assigned=[dict(id=camera["id"],name=camera["name"],recording_status=camera["recording_status"],last_error=camera["last_error"]) for camera in cameras if (camera["storage_volume_id"] or "default")==name]
+        assigned=[dict(id=camera["id"],name=camera["name"],recording_status=camera["recording_status"],last_error=camera["last_error"],archived=bool(camera["archived_at"])) for camera in cameras if (camera["storage_volume_id"] or "default")==name]
         at_risk=state in {"pressure","missing","read_only","unavailable","slow","wrong_disk","disk_not_mounted"} and bool(assigned)
         with connect() as db:
             headroom_status=headroom.status(db,name,capacity,free,volumes)
@@ -263,7 +263,7 @@ def storage_status(max_age: float = 0.0) -> dict[str, object]:
         volume["shares_disk_with"]=sorted(other for other, device in devices.items() if other!=volume["id"] and devices.get(volume["id"])==device)
     unconfigured={camera["storage_volume_id"] for camera in cameras if camera["storage_volume_id"] and camera["storage_volume_id"] not in volumes}
     for name in sorted(unconfigured):
-        assigned=[dict(id=camera["id"],name=camera["name"],recording_status=camera["recording_status"],last_error=camera["last_error"]) for camera in cameras if camera["storage_volume_id"]==name]
+        assigned=[dict(id=camera["id"],name=camera["name"],recording_status=camera["recording_status"],last_error=camera["last_error"],archived=bool(camera["archived_at"])) for camera in cameras if camera["storage_volume_id"]==name]
         result.append({"id":name,"relative_path":None,"exists":False,"mounted":False,"writable":False,"write_latency_ms":None,"capacity_bytes":None,"free_bytes":None,"state":"unconfigured","retention_at_risk":bool(assigned),"cameras":assigned})
     return {"volumes":result,"minimum_free_bytes":minimum_free}
 
