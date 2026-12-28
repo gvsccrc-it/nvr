@@ -13,7 +13,7 @@ RUN npm run build
 # which loses committed pages when several processes write and checkpoint one database at once, as the NVR's workers do (#455). The
 # options are the ones Debian builds with that the NVR or Python's sqlite3 module can reach. The checksum is of the file sqlite.org published.
 # sqlite 3.55.0
-FROM python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604 AS sqlite
+FROM python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0 AS sqlite
 RUN apt-get update \
     && apt-get install -y --no-install-recommends gcc make libc6-dev curl ca-certificates \
     && curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 https://sqlite.org/2026/sqlite-autoconf-3550000.tar.gz -o /tmp/sqlite.tar.gz \
@@ -29,7 +29,7 @@ RUN apt-get update \
     && make install
 
 # python 3.14.10
-FROM python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
+FROM python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
